@@ -68,6 +68,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.accessibility.RuntimeTelemetry
 import com.example.accessibility.ScannerRuntimeBus
+import com.example.data.LocalSessionStore
 import com.example.data.ScanAction
 import com.example.data.ScanEvent
 import com.example.data.UserProfile
@@ -112,13 +113,28 @@ fun CockpitScreen(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  var pickupInput by remember { mutableStateOf("0.8 km") }
-  var tripInput by remember { mutableStateOf("6.2 km") }
-  var fareInput by remember { mutableStateOf("14000") }
-  var ratingInput by remember { mutableStateOf("4.8") }
-  var tripsInput by remember { mutableStateOf("24") }
-  var destinationInput by remember { mutableStateOf("Centro Empresarial") }
+  val initialDraft = remember(context) { LocalSessionStore.getCockpitDraft(context) }
+  var pickupInput by remember { mutableStateOf(initialDraft.pickupInput) }
+  var tripInput by remember { mutableStateOf(initialDraft.tripInput) }
+  var fareInput by remember { mutableStateOf(initialDraft.fareInput) }
+  var ratingInput by remember { mutableStateOf(initialDraft.ratingInput) }
+  var tripsInput by remember { mutableStateOf(initialDraft.tripsInput) }
+  var destinationInput by remember { mutableStateOf(initialDraft.destinationInput) }
   var lastSimDecision by remember { mutableStateOf<OfferDecision?>(null) }
+
+  fun saveDraft(
+    pickup: String = pickupInput,
+    trip: String = tripInput,
+    fare: String = fareInput,
+    rating: String = ratingInput,
+    trips: String = tripsInput,
+    dest: String = destinationInput,
+  ) {
+    LocalSessionStore.saveCockpitDraft(
+      context,
+      LocalSessionStore.CockpitDraft(pickup, trip, fare, rating, trips, dest),
+    )
+  }
 
   val parsedPickupM = RideCalculationEngine.parseDistanceToMeters(pickupInput) ?: 0
   val parsedTripM = RideCalculationEngine.parseDistanceToMeters(tripInput) ?: 0
@@ -406,14 +422,20 @@ fun CockpitScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
               value = pickupInput,
-              onValueChange = { pickupInput = it },
+              onValueChange = {
+                pickupInput = it
+                saveDraft(pickup = it)
+              },
               label = { Text("Recogida (m/km)") },
               singleLine = true,
               modifier = Modifier.weight(1f).testTag("sim_pickup_input"),
             )
             OutlinedTextField(
               value = tripInput,
-              onValueChange = { tripInput = it },
+              onValueChange = {
+                tripInput = it
+                saveDraft(trip = it)
+              },
               label = { Text("Trayecto (m/km)") },
               singleLine = true,
               modifier = Modifier.weight(1f).testTag("sim_trip_input"),
@@ -423,21 +445,32 @@ fun CockpitScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
               value = fareInput,
-              onValueChange = { fareInput = it.filter(Char::isDigit) },
+              onValueChange = {
+                val filtered = it.filter(Char::isDigit)
+                fareInput = filtered
+                saveDraft(fare = filtered)
+              },
               label = { Text("Tarifa ($)") },
               singleLine = true,
               modifier = Modifier.weight(1f).testTag("sim_fare_input"),
             )
             OutlinedTextField(
               value = ratingInput,
-              onValueChange = { ratingInput = it },
+              onValueChange = {
+                ratingInput = it
+                saveDraft(rating = it)
+              },
               label = { Text("Calif.") },
               singleLine = true,
               modifier = Modifier.weight(0.6f).testTag("sim_rating_input"),
             )
             OutlinedTextField(
               value = tripsInput,
-              onValueChange = { tripsInput = it.filter(Char::isDigit) },
+              onValueChange = {
+                val filtered = it.filter(Char::isDigit)
+                tripsInput = filtered
+                saveDraft(trips = filtered)
+              },
               label = { Text("Viajes") },
               singleLine = true,
               modifier = Modifier.weight(0.6f).testTag("sim_trips_input"),
@@ -446,7 +479,10 @@ fun CockpitScreen(
 
           OutlinedTextField(
             value = destinationInput,
-            onValueChange = { destinationInput = it },
+            onValueChange = {
+              destinationInput = it
+              saveDraft(dest = it)
+            },
             label = { Text("Destino / Zona (ej. Aeropuerto El Dorado)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("sim_dest_input"),
@@ -522,6 +558,11 @@ fun CockpitScreen(
                 destinationInput = "Aeropuerto Internacional"
                 tripInput = "18 km"
                 fareInput = "120000"
+                saveDraft(
+                  trip = "18 km",
+                  fare = "120000",
+                  dest = "Aeropuerto Internacional",
+                )
               },
               modifier = Modifier.minimumInteractiveComponentSize(),
             ) {

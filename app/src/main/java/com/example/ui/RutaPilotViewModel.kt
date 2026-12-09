@@ -195,18 +195,19 @@ class RutaPilotViewModel(
     }
   }
 
-  fun saveProfileSettings(updated: UserProfile) {
+  fun saveProfileSettings(updated: UserProfile, showFeedback: Boolean = true) {
+    ScannerRuntimeBus.syncConfig(updated, ScannerRuntimeBus.activeBlockedZones)
     viewModelScope.launch {
-      _isSubmitting.value = true
+      if (showFeedback) _isSubmitting.value = true
       val res = repository.updateSettings(updated)
-      _isSubmitting.value = false
+      if (showFeedback) _isSubmitting.value = false
       res.fold(
         onSuccess = {
           ScannerRuntimeBus.syncConfig(updated, ScannerRuntimeBus.activeBlockedZones)
-          _feedbackMessage.value = "Parámetros guardados."
+          if (showFeedback) _feedbackMessage.value = "Parámetros guardados."
         },
         onFailure = { err ->
-          _feedbackMessage.value = err.message ?: "Error al guardar parámetros."
+          if (showFeedback) _feedbackMessage.value = err.message ?: "Error al guardar parámetros."
         },
       )
     }
@@ -219,8 +220,10 @@ class RutaPilotViewModel(
       VoiceAnnouncer.announce("Voz activada.", urgent = true)
     }
     if (currentProfile != null) {
+      val updated = currentProfile.copy(voiceEnabled = next)
+      ScannerRuntimeBus.syncConfig(updated, ScannerRuntimeBus.activeBlockedZones)
       viewModelScope.launch {
-        repository.updateSettings(currentProfile.copy(voiceEnabled = next))
+        repository.updateSettings(updated)
       }
     }
   }

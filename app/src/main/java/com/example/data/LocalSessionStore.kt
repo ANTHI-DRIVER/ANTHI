@@ -36,7 +36,25 @@ object LocalSessionStore {
   private const val KEY_COOLDOWN_MS = "cooldown_ms"
   private const val KEY_ZONES_JSON = "blocked_zones_json"
   private const val KEY_EVENTS_JSON = "scan_events_json"
+  private const val KEY_DARK_THEME = "dark_theme"
+  private const val KEY_GPS_MONITORING = "gps_monitoring_enabled"
+  private const val KEY_SIM_PICKUP = "sim_pickup"
+  private const val KEY_SIM_TRIP = "sim_trip"
+  private const val KEY_SIM_FARE = "sim_fare"
+  private const val KEY_SIM_RATING = "sim_rating"
+  private const val KEY_SIM_TRIPS = "sim_trips"
+  private const val KEY_SIM_DESTINATION = "sim_destination"
 
+  data class CockpitDraft(
+    val pickupInput: String = "0.8 km",
+    val tripInput: String = "6.2 km",
+    val fareInput: String = "14000",
+    val ratingInput: String = "4.8",
+    val tripsInput: String = "24",
+    val destinationInput: String = "Centro Empresarial",
+  )
+
+  private val localProfileFlow = MutableStateFlow<UserProfile?>(null)
   private val zonesFlow = MutableStateFlow<List<BlockedZone>?>(null)
   private val eventsFlow = MutableStateFlow<List<ScanEvent>?>(null)
 
@@ -93,6 +111,7 @@ object LocalSessionStore {
         }
       }
       .apply()
+    localProfileFlow.value = readLocalProfileFromPrefs(sp, deviceId)
   }
 
   fun clearActivation(context: Context) {
@@ -101,10 +120,10 @@ object LocalSessionStore {
       .putBoolean(KEY_ACTIVATED, false)
       .remove(KEY_ACTIVATION_CODE)
       .apply()
+    localProfileFlow.value = null
   }
 
-  fun getLocalProfile(context: Context, deviceId: String): UserProfile {
-    val sp = prefs(context)
+  private fun readLocalProfileFromPrefs(sp: SharedPreferences, deviceId: String): UserProfile {
     val code = sp.getString(KEY_ACTIVATION_CODE, "") ?: ""
     return UserProfile(
       id = "local_driver",
@@ -138,20 +157,24 @@ object LocalSessionStore {
     )
   }
 
-  fun observeLocalProfile(context: Context, deviceId: String): Flow<UserProfile> = callbackFlow {
-    val sp = prefs(context)
-    trySend(getLocalProfile(context, deviceId))
-    val listener =
-      SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        trySend(getLocalProfile(context, deviceId))
+  fun getLocalProfile(context: Context, deviceId: String): UserProfile {
+    return localProfileFlow.value ?: readLocalProfileFromPrefs(prefs(context), deviceId).also {
+      localProfileFlow.value = it
+    }
+  }
+
+  fun observeLocalProfile(context: Context, deviceId: String): Flow<UserProfile> {
+    if (localProfileFlow.value == null) getLocalProfile(context, deviceId)
+    return kotlinx.coroutines.flow.flow {
+      localProfileFlow.asStateFlow().collect { profile ->
+        emit(profile ?: readLocalProfileFromPrefs(prefs(context), deviceId))
       }
-    sp.registerOnSharedPreferenceChangeListener(listener)
-    awaitClose { sp.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
   }
 
   fun saveLocalProfile(context: Context, profile: UserProfile) {
-    prefs(context)
-      .edit()
+    val sp = prefs(context)
+    sp.edit()
       .putString(KEY_DRIVER_NAME, profile.driverName.trim().take(80))
       .putString(KEY_PHONE, profile.phone.trim().take(30))
       .putString(KEY_PLATE, profile.plate.trim().uppercase().take(16))
@@ -173,6 +196,45 @@ object LocalSessionStore {
       .putLong(KEY_AIRPORT_MIN_FARE, profile.airportMinFare.coerceIn(0L, 5000000L))
       .putBoolean(KEY_AIRPORT_AUTO_ACCEPT, profile.airportAutoAccept)
       .putLong(KEY_COOLDOWN_MS, profile.cooldownNoDisponibleMs.coerceIn(1000L, 120000L))
+      .apply()
+    val boundId = sp.getString(KEY_BOUND_DEVICE_ID, profile.boundDeviceId) ?: profile.boundDeviceId
+    localProfileFlow.value = readLocalProfileFromPrefs(sp, boundId)
+  }
+
+  fun isDarkTheme(context: Context): Boolean = prefs(context).getBoolean(KEY_DARK_THEME, true)
+
+  fun setDarkTheme(context: Context, dark: Boolean) {
+    prefs(context).edit().putBoolean(KEY_DARK_THEME, dark).apply()
+  }
+
+  fun isGpsMonitoringEnabled(context: Context): Boolean =
+    prefs(context).getBoolean(KEY_GPS_MONITORING, false)
+
+  fun setGpsMonitoringEnabled(context: Context, enabled: Boolean) {
+    prefs(context).edit().putBoolean(KEY_GPS_MONITORING, enabled).apply()
+  }
+
+  fun getCockpitDraft(context: Context): CockpitDraft {
+    val sp = prefs(context)
+    return CockpitDraft(
+      pickupInput = sp.getString(KEY_SIM_PICKUP, "0.8 km") ?: "0.8 km",
+      tripInput = sp.getString(KEY_SIM_TRIP, "6.2 km") ?: "6.2 km",
+      fareInput = sp.getString(KEY_SIM_FARE, "14000") ?: "14000",
+      ratingInput = sp.getString(KEY_SIM_RATING, "4.8") ?: "4.8",
+      tripsInput = sp.getString(KEY_SIM_TRIPS, "24") ?: "24",
+      destinationInput = sp.getString(KEY_SIM_DESTINATION, "Centro Empresarial") ?: "Centro Empresarial",
+    )
+  }
+
+  fun saveCockpitDraft(context: Context, draft: CockpitDraft) {
+    prefs(context)
+      .edit()
+      .putString(KEY_SIM_PICKUP, draft.pickupInput)
+      .putString(KEY_SIM_TRIP, draft.tripInput)
+      .putString(KEY_SIM_FARE, draft.fareInput)
+      .putString(KEY_SIM_RATING, draft.ratingInput)
+      .putString(KEY_SIM_TRIPS, draft.tripsInput)
+      .putString(KEY_SIM_DESTINATION, draft.destinationInput)
       .apply()
   }
 

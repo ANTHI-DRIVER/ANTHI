@@ -117,11 +117,14 @@ class MainActivity : ComponentActivity() {
     OuroFirebase.ensureInitialized(applicationContext)
 
     setContent {
-      var darkTheme by remember { mutableStateOf(true) }
+      var darkTheme by remember { mutableStateOf(LocalSessionStore.isDarkTheme(applicationContext)) }
       RutaPilotTheme(darkTheme = darkTheme) {
         AppRoot(
           darkTheme = darkTheme,
-          onToggleTheme = { darkTheme = it },
+          onToggleTheme = {
+            darkTheme = it
+            LocalSessionStore.setDarkTheme(applicationContext, it)
+          },
         )
       }
     }
@@ -203,7 +206,9 @@ fun AuthenticatedApp(
   val isSubmitting by vm.isSubmitting.collectAsStateWithLifecycle()
   val feedbackMessage by vm.feedbackMessage.collectAsStateWithLifecycle()
 
-  var gpsMonitoringEnabled by remember { mutableStateOf(false) }
+  var gpsMonitoringEnabled by remember {
+    mutableStateOf(LocalSessionStore.isGpsMonitoringEnabled(context))
+  }
   val locationMonitor = remember(context) { ZoneProximityMonitor(context) }
 
   DisposableEffect(gpsMonitoringEnabled) {
@@ -345,7 +350,8 @@ fun AuthenticatedApp(
                     FiltersScreen(
                       profile = profile,
                       isSubmitting = isSubmitting,
-                      onSaveSettings = vm::saveProfileSettings,
+                      onSaveSettings = { vm.saveProfileSettings(it, showFeedback = true) },
+                      onAutoSaveSettings = { vm.saveProfileSettings(it, showFeedback = false) },
                     )
 
                   MainTab.ZONES ->
@@ -353,7 +359,10 @@ fun AuthenticatedApp(
                       zones = zones,
                       telemetry = telemetry,
                       gpsMonitoringEnabled = gpsMonitoringEnabled,
-                      onToggleGpsMonitoring = { gpsMonitoringEnabled = it },
+                      onToggleGpsMonitoring = {
+                        gpsMonitoringEnabled = it
+                        LocalSessionStore.setGpsMonitoringEnabled(context, it)
+                      },
                       onAddZone = vm::addBlockedZone,
                       onToggleZone = vm::toggleZone,
                       onDeleteZone = vm::deleteZone,

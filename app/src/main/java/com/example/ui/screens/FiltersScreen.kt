@@ -31,10 +31,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +51,7 @@ fun FiltersScreen(
   profile: UserProfile,
   isSubmitting: Boolean,
   onSaveSettings: (UserProfile) -> Unit,
+  onAutoSaveSettings: (UserProfile) -> Unit = onSaveSettings,
 ) {
   var vehicleType by remember { mutableStateOf(VehicleType.safeFrom(profile.vehicleType)) }
   var maxPickupMeters by remember { mutableStateOf(profile.maxPickupMeters.toString()) }
@@ -66,22 +69,79 @@ fun FiltersScreen(
   var airportAutoAccept by remember { mutableStateOf(profile.airportAutoAccept) }
   var cooldownMs by remember { mutableStateOf(profile.cooldownNoDisponibleMs.toString()) }
 
-  LaunchedEffect(profile.updatedAt) {
+  fun buildProfile(
+    vType: VehicleType = vehicleType,
+    pickupStr: String = maxPickupMeters,
+    tripStr: String = maxTripMeters,
+    perKmStr: String = minPricePerKm,
+    fareStr: String = minFare,
+    ratingStr: String = minRating,
+    tripsStr: String = minTrips,
+    stops: Boolean = excludeStops,
+    notes: Boolean = excludeNotes,
+    paxOnly: Boolean = passengersOnly,
+    voice: Boolean = voiceEnabled,
+    airThreshStr: String = airportThreshold,
+    airMinStr: String = airportMinFare,
+    airAuto: Boolean = airportAutoAccept,
+    cdStr: String = cooldownMs,
+  ): UserProfile =
+    profile.copy(
+      vehicleType = vType.name,
+      maxPickupMeters = (pickupStr.toLongOrNull() ?: profile.maxPickupMeters).coerceIn(100L, 50000L),
+      maxTripMeters = (tripStr.toLongOrNull() ?: profile.maxTripMeters).coerceIn(500L, 200000L),
+      minPricePerKm = (perKmStr.toLongOrNull() ?: profile.minPricePerKm).coerceIn(100L, 100000L),
+      minFare = (fareStr.toLongOrNull() ?: profile.minFare).coerceIn(500L, 2000000L),
+      minPassengerRating =
+        (ratingStr.replace(",", ".").toDoubleOrNull() ?: profile.minPassengerRating).coerceIn(1.0, 5.0),
+      minPassengerTrips = (tripsStr.toLongOrNull() ?: profile.minPassengerTrips).coerceIn(0L, 50000L),
+      excludeStops = stops,
+      excludeNotes = notes,
+      passengersOnly = paxOnly,
+      voiceEnabled = voice,
+      airportHighValueThreshold =
+        (airThreshStr.toLongOrNull() ?: profile.airportHighValueThreshold).coerceIn(0L, 5000000L),
+      airportMinFare = (airMinStr.toLongOrNull() ?: profile.airportMinFare).coerceIn(0L, 5000000L),
+      airportAutoAccept = airAuto,
+      cooldownNoDisponibleMs =
+        (cdStr.toLongOrNull() ?: profile.cooldownNoDisponibleMs).coerceIn(1000L, 120000L),
+    )
+
+  LaunchedEffect(profile) {
     vehicleType = VehicleType.safeFrom(profile.vehicleType)
-    maxPickupMeters = profile.maxPickupMeters.toString()
-    maxTripMeters = profile.maxTripMeters.toString()
-    minPricePerKm = profile.minPricePerKm.toString()
-    minFare = profile.minFare.toString()
-    minRating = profile.minPassengerRating.toString()
-    minTrips = profile.minPassengerTrips.toString()
+    if (maxPickupMeters.toLongOrNull() != profile.maxPickupMeters) maxPickupMeters = profile.maxPickupMeters.toString()
+    if (maxTripMeters.toLongOrNull() != profile.maxTripMeters) maxTripMeters = profile.maxTripMeters.toString()
+    if (minPricePerKm.toLongOrNull() != profile.minPricePerKm) minPricePerKm = profile.minPricePerKm.toString()
+    if (minFare.toLongOrNull() != profile.minFare) minFare = profile.minFare.toString()
+    if (minRating.replace(",", ".").toDoubleOrNull() != profile.minPassengerRating) {
+      minRating = profile.minPassengerRating.toString()
+    }
+    if (minTrips.toLongOrNull() != profile.minPassengerTrips) minTrips = profile.minPassengerTrips.toString()
     excludeStops = profile.excludeStops
     excludeNotes = profile.excludeNotes
     passengersOnly = profile.passengersOnly
     voiceEnabled = profile.voiceEnabled
-    airportThreshold = profile.airportHighValueThreshold.toString()
-    airportMinFare = profile.airportMinFare.toString()
+    if (airportThreshold.toLongOrNull() != profile.airportHighValueThreshold) {
+      airportThreshold = profile.airportHighValueThreshold.toString()
+    }
+    if (airportMinFare.toLongOrNull() != profile.airportMinFare) {
+      airportMinFare = profile.airportMinFare.toString()
+    }
     airportAutoAccept = profile.airportAutoAccept
-    cooldownMs = profile.cooldownNoDisponibleMs.toString()
+    if (cooldownMs.toLongOrNull() != profile.cooldownNoDisponibleMs) {
+      cooldownMs = profile.cooldownNoDisponibleMs.toString()
+    }
+  }
+
+  val latestProfile by rememberUpdatedState(profile)
+  val latestAutoSave by rememberUpdatedState(onAutoSaveSettings)
+  val latestDraft by rememberUpdatedState(buildProfile())
+  DisposableEffect(Unit) {
+    onDispose {
+      if (latestDraft != latestProfile) {
+        latestAutoSave(latestDraft)
+      }
+    }
   }
 
   LazyColumn(
@@ -117,14 +177,20 @@ fun FiltersScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilterChip(
               selected = vehicleType == VehicleType.CARRO,
-              onClick = { vehicleType = VehicleType.CARRO },
+              onClick = {
+                vehicleType = VehicleType.CARRO
+                onAutoSaveSettings(buildProfile(vType = VehicleType.CARRO))
+              },
               label = { Text("Carro") },
               leadingIcon = { Icon(Icons.Filled.DirectionsCar, contentDescription = "Carro") },
               modifier = Modifier.minimumInteractiveComponentSize().testTag("vehicle_carro_chip"),
             )
             FilterChip(
               selected = vehicleType == VehicleType.MOTO,
-              onClick = { vehicleType = VehicleType.MOTO },
+              onClick = {
+                vehicleType = VehicleType.MOTO
+                onAutoSaveSettings(buildProfile(vType = VehicleType.MOTO))
+              },
               label = { Text("Moto") },
               leadingIcon = { Icon(Icons.Filled.TwoWheeler, contentDescription = "Moto") },
               modifier = Modifier.minimumInteractiveComponentSize().testTag("vehicle_moto_chip"),
@@ -148,14 +214,20 @@ fun FiltersScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NumericField(
               value = maxPickupMeters,
-              onChange = { maxPickupMeters = it },
+              onChange = {
+                maxPickupMeters = it
+                if (it.toLongOrNull() != null) onAutoSaveSettings(buildProfile(pickupStr = it))
+              },
               label = "Recogida máx (m)",
               tag = "filter_max_pickup",
               modifier = Modifier.weight(1f),
             )
             NumericField(
               value = maxTripMeters,
-              onChange = { maxTripMeters = it },
+              onChange = {
+                maxTripMeters = it
+                if (it.toLongOrNull() != null) onAutoSaveSettings(buildProfile(tripStr = it))
+              },
               label = "Trayecto máx (m)",
               tag = "filter_max_trip",
               modifier = Modifier.weight(1f),
@@ -164,14 +236,20 @@ fun FiltersScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NumericField(
               value = minPricePerKm,
-              onChange = { minPricePerKm = it },
+              onChange = {
+                minPricePerKm = it
+                if (it.toLongOrNull() != null) onAutoSaveSettings(buildProfile(perKmStr = it))
+              },
               label = "Mínimo $/km",
               tag = "filter_min_per_km",
               modifier = Modifier.weight(1f),
             )
             NumericField(
               value = minFare,
-              onChange = { minFare = it },
+              onChange = {
+                minFare = it
+                if (it.toLongOrNull() != null) onAutoSaveSettings(buildProfile(fareStr = it))
+              },
               label = "Tarifa mínima",
               tag = "filter_min_fare",
               modifier = Modifier.weight(1f),
@@ -180,7 +258,12 @@ fun FiltersScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
               value = minRating,
-              onValueChange = { minRating = it },
+              onValueChange = {
+                minRating = it
+                if (it.replace(",", ".").toDoubleOrNull() != null) {
+                  onAutoSaveSettings(buildProfile(ratingStr = it))
+                }
+              },
               label = { Text("Calificación mín.") },
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
               singleLine = true,
@@ -188,7 +271,10 @@ fun FiltersScreen(
             )
             NumericField(
               value = minTrips,
-              onChange = { minTrips = it },
+              onChange = {
+                minTrips = it
+                if (it.toLongOrNull() != null) onAutoSaveSettings(buildProfile(tripsStr = it))
+              },
               label = "Viajes mínimos",
               tag = "filter_min_trips",
               modifier = Modifier.weight(1f),
@@ -213,28 +299,40 @@ fun FiltersScreen(
             title = "Excluir viajes con paradas",
             subtitle = "Omite servicios con múltiples paradas",
             checked = excludeStops,
-            onCheckedChange = { excludeStops = it },
+            onCheckedChange = {
+              excludeStops = it
+              onAutoSaveSettings(buildProfile(stops = it))
+            },
             tag = "switch_exclude_stops",
           )
           SwitchRow(
             title = "Excluir descripción / nota",
             subtitle = "Omite solicitudes con comentarios del pasajero",
             checked = excludeNotes,
-            onCheckedChange = { excludeNotes = it },
+            onCheckedChange = {
+              excludeNotes = it
+              onAutoSaveSettings(buildProfile(notes = it))
+            },
             tag = "switch_exclude_notes",
           )
           SwitchRow(
             title = "Solo transporte de personas",
             subtitle = "Excluye paquetería, envíos y encomiendas",
             checked = passengersOnly,
-            onCheckedChange = { passengersOnly = it },
+            onCheckedChange = {
+              passengersOnly = it
+              onAutoSaveSettings(buildProfile(paxOnly = it))
+            },
             tag = "switch_passengers_only",
           )
           SwitchRow(
             title = "Avisos de voz en español (TTS)",
             subtitle = "Anuncia eventos clave sin retrasar el escaneo",
             checked = voiceEnabled,
-            onCheckedChange = { voiceEnabled = it },
+            onCheckedChange = {
+              voiceEnabled = it
+              onAutoSaveSettings(buildProfile(voice = it))
+            },
             tag = "switch_voice_enabled",
           )
         }
@@ -265,14 +363,20 @@ fun FiltersScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NumericField(
               value = airportThreshold,
-              onChange = { airportThreshold = it },
+              onChange = {
+                airportThreshold = it
+                if (it.toLongOrNull() != null) onAutoSaveSettings(buildProfile(airThreshStr = it))
+              },
               label = "Umbral alto valor",
               tag = "filter_airport_threshold",
               modifier = Modifier.weight(1f),
             )
             NumericField(
               value = airportMinFare,
-              onChange = { airportMinFare = it },
+              onChange = {
+                airportMinFare = it
+                if (it.toLongOrNull() != null) onAutoSaveSettings(buildProfile(airMinStr = it))
+              },
               label = "Tarifa esp. aeropuerto",
               tag = "filter_airport_min_fare",
               modifier = Modifier.weight(1f),
@@ -282,12 +386,18 @@ fun FiltersScreen(
             title = "Auto-aceptar aeropuerto / alto valor",
             subtitle = "Clic rápido si cumple tarifa especial y $/km",
             checked = airportAutoAccept,
-            onCheckedChange = { airportAutoAccept = it },
+            onCheckedChange = {
+              airportAutoAccept = it
+              onAutoSaveSettings(buildProfile(airAuto = it))
+            },
             tag = "switch_airport_auto_accept",
           )
           NumericField(
             value = cooldownMs,
-            onChange = { cooldownMs = it },
+            onChange = {
+              cooldownMs = it
+              if (it.toLongOrNull() != null) onAutoSaveSettings(buildProfile(cdStr = it))
+            },
             label = "Bloqueo NO DISPONIBLE (ms)",
             tag = "filter_cooldown_ms",
             modifier = Modifier.fillMaxWidth(),
@@ -319,6 +429,25 @@ fun FiltersScreen(
             airportMinFare = "120000"
             airportAutoAccept = true
             cooldownMs = "30000"
+            onSaveSettings(
+              buildProfile(
+                vType = VehicleType.CARRO,
+                pickupStr = "1500",
+                tripStr = "20000",
+                perKmStr = "2500",
+                fareStr = "10000",
+                ratingStr = "4.0",
+                tripsStr = "10",
+                stops = true,
+                notes = true,
+                paxOnly = true,
+                voice = true,
+                airThreshStr = "120000",
+                airMinStr = "120000",
+                airAuto = true,
+                cdStr = "30000",
+              )
+            )
           },
           modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("restore_defaults_btn"),
         ) {
@@ -328,29 +457,7 @@ fun FiltersScreen(
         }
 
         Button(
-          onClick = {
-            val updated =
-              profile.copy(
-                vehicleType = vehicleType.name,
-                maxPickupMeters = (maxPickupMeters.toLongOrNull() ?: 1500L).coerceIn(100L, 50000L),
-                maxTripMeters = (maxTripMeters.toLongOrNull() ?: 20000L).coerceIn(500L, 200000L),
-                minPricePerKm = (minPricePerKm.toLongOrNull() ?: 2500L).coerceIn(100L, 100000L),
-                minFare = (minFare.toLongOrNull() ?: 10000L).coerceIn(500L, 2000000L),
-                minPassengerRating =
-                  (minRating.replace(",", ".").toDoubleOrNull() ?: 4.0).coerceIn(1.0, 5.0),
-                minPassengerTrips = (minTrips.toLongOrNull() ?: 10L).coerceIn(0L, 50000L),
-                excludeStops = excludeStops,
-                excludeNotes = excludeNotes,
-                passengersOnly = passengersOnly,
-                voiceEnabled = voiceEnabled,
-                airportHighValueThreshold =
-                  (airportThreshold.toLongOrNull() ?: 120000L).coerceIn(0L, 5000000L),
-                airportMinFare = (airportMinFare.toLongOrNull() ?: 120000L).coerceIn(0L, 5000000L),
-                airportAutoAccept = airportAutoAccept,
-                cooldownNoDisponibleMs = (cooldownMs.toLongOrNull() ?: 30000L).coerceIn(1000L, 120000L),
-              )
-            onSaveSettings(updated)
-          },
+          onClick = { onSaveSettings(buildProfile()) },
           enabled = !isSubmitting,
           modifier = Modifier.weight(1.4f).minimumInteractiveComponentSize().testTag("save_filters_btn"),
         ) {
