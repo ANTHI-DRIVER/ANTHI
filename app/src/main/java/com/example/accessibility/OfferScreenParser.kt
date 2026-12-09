@@ -228,12 +228,15 @@ object OfferScreenParser {
     queue.add(root)
     while (queue.isNotEmpty()) {
       val node = queue.removeFirst()
+      val cls = node.className?.toString() ?: ""
+      val isTextInput = node.isEditable || cls.contains("EditText")
       val visibleLabel =
         "${node.text?.toString() ?: ""} ${node.contentDescription?.toString() ?: ""}".lowercase().trim()
       val idLower = (node.viewIdResourceName ?: "").lowercase()
       val combined = "$visibleLabel $idLower"
       if (
-        combined.isNotBlank() &&
+        !isTextInput &&
+          combined.isNotBlank() &&
           !isAvatarOrProfileNode(node) &&
           keywords.any { visibleLabel.contains(it) || idLower.contains(it) } &&
           excluded.none { visibleLabel.contains(it) } &&
@@ -315,6 +318,27 @@ object OfferScreenParser {
       }
     }
     return fallbackAddressNode
+  }
+
+  fun collectAvatarBounds(root: AccessibilityNodeInfo): List<Rect> {
+    val rects = mutableListOf<Rect>()
+    val queue = ArrayDeque<AccessibilityNodeInfo>()
+    queue.add(root)
+    while (queue.isNotEmpty()) {
+      val node = queue.removeFirst()
+      if (isAvatarOrProfileNode(node)) {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.isEmpty && rect.width() < 700 && rect.height() < 700) {
+          rects.add(rect)
+        }
+      } else {
+        for (i in 0 until node.childCount) {
+          node.getChild(i)?.let { queue.addLast(it) }
+        }
+      }
+    }
+    return rects
   }
 
   fun isAvatarOrProfileNode(node: AccessibilityNodeInfo): Boolean {

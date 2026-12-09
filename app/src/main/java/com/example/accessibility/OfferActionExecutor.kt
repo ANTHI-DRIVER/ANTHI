@@ -423,7 +423,21 @@ class OfferActionExecutor(
     val rect = Rect()
     node.getBoundsInScreen(rect)
     if (rect.isEmpty) return false
-    return dispatchTapAndAwait(rect.centerX().toFloat(), rect.centerY().toFloat())
+    val x = rect.centerX()
+    val y = rect.centerY()
+    val activeRoot = service.rootInActiveWindow
+    if (activeRoot != null && isInsideAnyAvatarBounds(activeRoot, x, y)) {
+      return false
+    }
+    return dispatchTapAndAwait(x.toFloat(), y.toFloat())
+  }
+
+  private fun isInsideAnyAvatarBounds(root: AccessibilityNodeInfo, x: Int, y: Int): Boolean {
+    val margin = 8
+    return OfferScreenParser.collectAvatarBounds(root).any { r ->
+      x in (r.left - margin)..(r.right + margin) &&
+        y in (r.top - margin)..(r.bottom + margin)
+    }
   }
 
   private suspend fun dispatchTapAndAwait(x: Float, y: Float): Boolean {
@@ -461,7 +475,9 @@ class OfferActionExecutor(
       Bundle().apply {
         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetText)
       }
-    if (editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) {
+    val setOk = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)
+    val digitsAfterSet = editNode.text?.toString()?.filter { it.isDigit() } ?: ""
+    if (setOk && digitsAfterSet == targetText) {
       return true
     }
 

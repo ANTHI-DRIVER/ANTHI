@@ -108,7 +108,7 @@ class InDriverAccessibilityService : AccessibilityService() {
         is OfferDecision.SendCounterOffer -> {
           val alreadyOnDetail =
             OfferScreenParser.hasDetailActionControls(cardNode) ||
-              OfferScreenParser.hasDetailActionControls(root)
+              (candidateNodes.size <= 1 && OfferScreenParser.hasDetailActionControls(root))
           val safeTarget =
             if (alreadyOnDetail) null else OfferScreenParser.findSafeCardOpenTarget(cardNode)
           if (!alreadyOnDetail && safeTarget == null) {
