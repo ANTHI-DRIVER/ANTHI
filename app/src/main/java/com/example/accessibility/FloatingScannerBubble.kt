@@ -115,7 +115,8 @@ class FloatingScannerBubble(private val service: AccessibilityService) {
           else Color.parseColor("#94A3B8")
         )
         setOnClickListener {
-          VoiceAnnouncer.setVoiceEnabled(!VoiceAnnouncer.voiceEnabled.value)
+          val next = !VoiceAnnouncer.voiceEnabled.value
+          ScannerRuntimeBus.toggleVoiceFromBubble(service.applicationContext, next)
         }
       }
     toggleVoiceBtn = voiceBtn

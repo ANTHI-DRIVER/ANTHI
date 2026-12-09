@@ -172,6 +172,11 @@ class RutaPilotViewModel(
         )
       }
     }
+    ScannerRuntimeBus.onVoiceToggledFromBubble = { updatedProfile ->
+      viewModelScope.launch {
+        repository.updateSettings(updatedProfile)
+      }
+    }
   }
 
   fun clearFeedback() {
@@ -302,6 +307,9 @@ class RutaPilotViewModel(
     super.onCleared()
     if (ScannerRuntimeBus.onEventLogged != null) {
       ScannerRuntimeBus.onEventLogged = null
+    }
+    if (ScannerRuntimeBus.onVoiceToggledFromBubble != null) {
+      ScannerRuntimeBus.onVoiceToggledFromBubble = null
     }
   }
 

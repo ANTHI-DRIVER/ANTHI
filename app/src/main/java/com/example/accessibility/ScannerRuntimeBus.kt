@@ -53,6 +53,7 @@ object ScannerRuntimeBus {
   @Volatile var activeBlockedZones: List<BlockedZone> = emptyList()
   @Volatile var onEventLogged:
     ((ScanAction, String, Int, Int, Int, Int, Int, Int) -> Unit)? = null
+  @Volatile var onVoiceToggledFromBubble: ((UserProfile) -> Unit)? = null
 
   private var lockoutTickerJob: Job? = null
   private val announcedOffers = LinkedHashMap<String, Long>()
@@ -79,6 +80,20 @@ object ScannerRuntimeBus {
     activeProfile = profile
     activeBlockedZones = zones
     VoiceAnnouncer.setVoiceEnabled(profile.voiceEnabled)
+  }
+
+  fun toggleVoiceFromBubble(context: android.content.Context, enabled: Boolean) {
+    VoiceAnnouncer.setVoiceEnabled(enabled)
+    if (enabled) {
+      VoiceAnnouncer.announce("Voz activada.", urgent = true)
+    }
+    val updated = activeProfile.copy(voiceEnabled = enabled)
+    activeProfile = updated
+    if (com.example.data.LocalSessionStore.isActivated(context)) {
+      com.example.data.LocalSessionStore.saveLocalProfile(context, updated)
+    } else {
+      onVoiceToggledFromBubble?.invoke(updated)
+    }
   }
 
   fun setAccessibilityConnected(connected: Boolean) {

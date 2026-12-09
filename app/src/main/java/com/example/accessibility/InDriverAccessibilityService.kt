@@ -3,6 +3,8 @@ package com.example.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import com.example.data.DeviceIdentifier
+import com.example.data.LocalSessionStore
 import com.example.domain.OfferDecision
 import com.example.voice.VoiceAnnouncer
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +31,12 @@ class InDriverAccessibilityService : AccessibilityService() {
   override fun onServiceConnected() {
     super.onServiceConnected()
     VoiceAnnouncer.init(applicationContext)
+    if (!ScannerRuntimeBus.activeProfile.activated && LocalSessionStore.isActivated(applicationContext)) {
+      val boundId = DeviceIdentifier.getBoundDeviceId(applicationContext)
+      val profile = LocalSessionStore.getLocalProfile(applicationContext, boundId)
+      val zones = LocalSessionStore.getBlockedZones(applicationContext)
+      ScannerRuntimeBus.syncConfig(profile, zones)
+    }
     ScannerRuntimeBus.setAccessibilityConnected(true)
 
     bubble = FloatingScannerBubble(this).also { it.attach() }
@@ -91,6 +99,16 @@ class InDriverAccessibilityService : AccessibilityService() {
     }
 
     if (executor.isBusy()) return
+
+    // 3B. Si una contraoferta previa fue aceptada por el pasajero, marcar viaje activo para auto-reanudar al calificar
+    if (
+      !ScannerRuntimeBus.telemetry.value.inActiveRide &&
+        !OfferScreenParser.isMainRequestListScreen(root) &&
+        OfferScreenParser.hasAcceptedRideConfirmation(joinedLower)
+    ) {
+      ScannerRuntimeBus.markRideStarted()
+      return
+    }
 
     // 4. Escanear tarjetas de la sábana aplicando anti-rebote, descarte rápido y evaluación
     val candidateNodes = OfferScreenParser.findCandidateCardNodes(root)
