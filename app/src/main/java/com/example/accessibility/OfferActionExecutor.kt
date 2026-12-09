@@ -115,6 +115,7 @@ class OfferActionExecutor(
     offerKey: String,
     alreadyOnDetail: Boolean,
     safeCardTarget: AccessibilityNodeInfo?,
+    scopedCardNode: AccessibilityNodeInfo? = null,
   ) {
     actionJob?.cancel()
     isExecutingAction = true
@@ -142,9 +143,21 @@ class OfferActionExecutor(
 
           when (decision) {
             is OfferDecision.AcceptFast ->
-              executeAcceptFlow(currentRoot, decision, offerKey, openedDetailFromList)
+              executeAcceptFlow(
+                detailRoot = currentRoot,
+                decision = decision,
+                offerKey = offerKey,
+                openedDetailFromList = openedDetailFromList,
+                scopedCardNode = if (openedDetailFromList) null else scopedCardNode,
+              )
             is OfferDecision.SendCounterOffer ->
-              executeCounterOfferFlow(currentRoot, decision, offerKey, openedDetailFromList)
+              executeCounterOfferFlow(
+                initialRoot = currentRoot,
+                decision = decision,
+                offerKey = offerKey,
+                openedDetailFromList = openedDetailFromList,
+                scopedCardNode = if (openedDetailFromList) null else scopedCardNode,
+              )
             is OfferDecision.Reject -> Unit
           }
         } finally {
@@ -154,21 +167,84 @@ class OfferActionExecutor(
       }
   }
 
+  fun dismissRejectedCardOnList(cardNode: AccessibilityNodeInfo, offerKey: String): Boolean {
+    markOfferSkipped(offerKey, OfferScreenParser.REJECTED_OFFER_COOLDOWN_MS)
+    val dismissNode = OfferScreenParser.findCardDismissButton(cardNode) ?: return false
+    return clickNodeSync(dismissNode)
+  }
+
+  fun dismissRejectedDetail(root: AccessibilityNodeInfo, offerKey: String) {
+    markOfferSkipped(offerKey, OfferScreenParser.REJECTED_OFFER_COOLDOWN_MS)
+    if (checkAndHandleNotAvailable(root)) return
+    if (OfferScreenParser.isMainRequestListScreen(root)) return
+    val dismissNode =
+      OfferScreenParser.findActionNodeByKeywords(
+        root,
+        OfferScreenParser.DETAIL_DISMISS_KEYWORDS,
+        OfferScreenParser.ACCEPT_BUTTON_KEYWORDS,
+      )
+    val clicked = if (dismissNode != null) clickNodeSync(dismissNode) else false
+    if (!clicked) {
+      service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+    }
+  }
+
+  private fun clickNodeSync(node: AccessibilityNodeInfo): Boolean {
+    if (OfferScreenParser.isAvatarOrProfileNode(node)) return false
+    var target: AccessibilityNodeInfo? = node
+    while (target != null && !target.isClickable) {
+      target = target.parent
+    }
+    if (
+      target != null &&
+        target.isClickable &&
+        !OfferScreenParser.isAvatarOrProfileNode(target) &&
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    ) {
+      return true
+    }
+    val rect = Rect()
+    node.getBoundsInScreen(rect)
+    if (rect.isEmpty) return false
+    val x = rect.centerX()
+    val y = rect.centerY()
+    val activeRoot = service.rootInActiveWindow
+    if (activeRoot != null && isInsideAnyAvatarBounds(activeRoot, x, y)) {
+      return false
+    }
+    val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+    val gesture =
+      GestureDescription.Builder()
+        .addStroke(GestureDescription.StrokeDescription(path, 0L, 25L))
+        .build()
+    return service.dispatchGesture(gesture, null, null)
+  }
+
   private suspend fun executeAcceptFlow(
     detailRoot: AccessibilityNodeInfo,
     decision: OfferDecision.AcceptFast,
     offerKey: String,
     openedDetailFromList: Boolean,
+    scopedCardNode: AccessibilityNodeInfo? = null,
   ) {
     var workingRoot = detailRoot
+    val initialSearchRoot = scopedCardNode ?: workingRoot
     var acceptNode =
       OfferScreenParser.findActionNodeByKeywords(
-        workingRoot,
+        initialSearchRoot,
         OfferScreenParser.ACCEPT_BUTTON_KEYWORDS,
         OfferScreenParser.EXCLUDED_ACTION_KEYWORDS,
       )
+    if (acceptNode == null && scopedCardNode != null) {
+      acceptNode =
+        OfferScreenParser.findActionNodeByKeywords(
+          workingRoot,
+          OfferScreenParser.ACCEPT_BUTTON_KEYWORDS,
+          OfferScreenParser.EXCLUDED_ACTION_KEYWORDS,
+        )
+    }
     if (acceptNode == null) {
-      delay(220L)
+      delay(240L)
       workingRoot = service.rootInActiveWindow ?: return
       if (checkAndHandleNotAvailable(workingRoot)) return
       acceptNode =
@@ -184,6 +260,25 @@ class OfferActionExecutor(
         dismissOrRejectOffer(latestRoot, offerKey, openedDetailFromList)
       }
       return
+    }
+
+    delay(250L)
+    val postTapRoot = service.rootInActiveWindow
+    if (postTapRoot != null && !checkAndHandleNotAvailable(postTapRoot)) {
+      val retryTexts = mutableListOf<String>()
+      OfferScreenParser.collectVisibleTexts(postTapRoot, retryTexts)
+      val retryJoined = retryTexts.joinToString(" | ").lowercase()
+      if (!OfferScreenParser.hasAcceptedRideConfirmation(retryJoined)) {
+        val retryAccept =
+          OfferScreenParser.findActionNodeByKeywords(
+            postTapRoot,
+            OfferScreenParser.ACCEPT_BUTTON_KEYWORDS,
+            OfferScreenParser.EXCLUDED_ACTION_KEYWORDS,
+          )
+        if (retryAccept != null) {
+          clickOrTapNode(retryAccept)
+        }
+      }
     }
 
     val pending =
@@ -202,13 +297,17 @@ class OfferActionExecutor(
     decision: OfferDecision.SendCounterOffer,
     offerKey: String,
     openedDetailFromList: Boolean,
+    scopedCardNode: AccessibilityNodeInfo? = null,
   ) {
     var workingRoot = initialRoot
-    var editField = OfferScreenParser.findEditableEditText(workingRoot)
+    val searchRoot = scopedCardNode ?: workingRoot
+    var editField = OfferScreenParser.findEditableEditText(searchRoot)
 
     // 1. Abrir control de contraoferta si el campo aún no está visible
     if (editField == null) {
-      val editTrigger = OfferScreenParser.findPriceEditTrigger(workingRoot)
+      val editTrigger =
+        OfferScreenParser.findPriceEditTrigger(searchRoot)
+          ?: if (scopedCardNode != null) OfferScreenParser.findPriceEditTrigger(workingRoot) else null
       if (editTrigger == null || !clickOrTapNode(editTrigger)) {
         val latestRoot = service.rootInActiveWindow ?: workingRoot
         if (!checkAndHandleNotAvailable(latestRoot)) {
@@ -266,6 +365,25 @@ class OfferActionExecutor(
       return
     }
 
+    delay(250L)
+    val postSubmitRoot = service.rootInActiveWindow
+    if (postSubmitRoot != null && !checkAndHandleNotAvailable(postSubmitRoot)) {
+      val postTexts = mutableListOf<String>()
+      OfferScreenParser.collectVisibleTexts(postSubmitRoot, postTexts)
+      val postJoined = postTexts.joinToString(" | ").lowercase()
+      if (!OfferScreenParser.hasCounterOfferConfirmation(postJoined, decision.counterFare)) {
+        val retrySubmit =
+          OfferScreenParser.findActionNodeByKeywords(
+            postSubmitRoot,
+            OfferScreenParser.COUNTER_SUBMIT_KEYWORDS,
+            OfferScreenParser.EXCLUDED_ACTION_KEYWORDS,
+          )
+        if (retrySubmit != null && OfferScreenParser.findEditableEditText(postSubmitRoot) != null) {
+          clickOrTapNode(retrySubmit)
+        }
+      }
+    }
+
     val pending =
       PendingActionVerification.CounterOffer(
         decision = decision,
@@ -280,29 +398,22 @@ class OfferActionExecutor(
   private fun scheduleVerificationSafetyCheck(expectedPending: PendingActionVerification) {
     serviceScope.launch {
       try {
-        delay(380L)
-        if (pendingVerification !== expectedPending) return@launch
-        val root = service.rootInActiveWindow ?: return@launch
-        if (checkAndHandleNotAvailable(root)) return@launch
-        val allTexts = mutableListOf<String>()
-        OfferScreenParser.collectVisibleTexts(root, allTexts)
-        if (verifyPendingActionOnScreen(root, allTexts.joinToString(" | ").lowercase(), expectedPending)) {
-          return@launch
+        val checkDelays = longArrayOf(450L, 850L, 1400L)
+        for (waitMs in checkDelays) {
+          delay(waitMs)
+          if (pendingVerification !== expectedPending) return@launch
+          val root = service.rootInActiveWindow ?: return@launch
+          if (checkAndHandleNotAvailable(root)) return@launch
+          val allTexts = mutableListOf<String>()
+          OfferScreenParser.collectVisibleTexts(root, allTexts)
+          if (verifyPendingActionOnScreen(root, allTexts.joinToString(" | ").lowercase(), expectedPending)) {
+            return@launch
+          }
         }
 
-        delay(800L)
         if (pendingVerification !== expectedPending) return@launch
         val latestRoot = service.rootInActiveWindow ?: return@launch
-        if (checkAndHandleNotAvailable(latestRoot)) return@launch
-        val latestTexts = mutableListOf<String>()
-        OfferScreenParser.collectVisibleTexts(latestRoot, latestTexts)
-        if (
-          !verifyPendingActionOnScreen(
-            latestRoot,
-            latestTexts.joinToString(" | ").lowercase(),
-            expectedPending,
-          )
-        ) {
+        if (!checkAndHandleNotAvailable(latestRoot)) {
           dismissOrRejectOffer(
             latestRoot,
             expectedPending.offerKey,
@@ -325,6 +436,11 @@ class OfferActionExecutor(
     joinedLower: String,
     pending: PendingActionVerification,
   ): Boolean {
+    if (OfferScreenParser.containsNotAvailable(joinedLower)) {
+      pendingVerification = null
+      ScannerRuntimeBus.onNotAvailableDetected()
+      return false
+    }
     val elapsed = System.currentTimeMillis() - pending.createdAtMs
     if (elapsed > OfferScreenParser.VERIFICATION_TIMEOUT_MS) {
       pendingVerification = null
@@ -333,17 +449,12 @@ class OfferActionExecutor(
 
     return when (pending) {
       is PendingActionVerification.Accept -> {
-        val acceptBtnStillVisible =
-          OfferScreenParser.findActionNodeByKeywords(
-            root,
-            OfferScreenParser.ACCEPT_BUTTON_KEYWORDS,
-            OfferScreenParser.EXCLUDED_ACTION_KEYWORDS,
-          ) != null
-        val acceptedStateVisible =
-          OfferScreenParser.ACCEPTED_STATE_KEYWORDS.any { joinedLower.contains(it) }
-        if (acceptedStateVisible || !acceptBtnStillVisible) {
+        val confirmedOnScreen =
+          !OfferScreenParser.isMainRequestListScreen(root) &&
+            OfferScreenParser.hasAcceptedRideConfirmation(joinedLower)
+        if (confirmedOnScreen) {
           pendingVerification = null
-          ScannerRuntimeBus.confirmServiceTaken(pending.decision)
+          ScannerRuntimeBus.confirmServiceTaken(pending.decision, pending.offerKey)
           true
         } else {
           false
@@ -352,17 +463,10 @@ class OfferActionExecutor(
 
       is PendingActionVerification.CounterOffer -> {
         val counterSentVisible =
-          OfferScreenParser.COUNTER_SENT_KEYWORDS.any { joinedLower.contains(it) }
-        val submitStillVisible =
-          OfferScreenParser.findActionNodeByKeywords(
-            root,
-            OfferScreenParser.COUNTER_SUBMIT_KEYWORDS,
-            OfferScreenParser.EXCLUDED_ACTION_KEYWORDS,
-          ) != null
-        val editStillVisible = OfferScreenParser.findEditableEditText(root) != null
-        if (counterSentVisible || (!submitStillVisible && !editStillVisible)) {
+          OfferScreenParser.hasCounterOfferConfirmation(joinedLower, pending.decision.counterFare)
+        if (counterSentVisible) {
           pendingVerification = null
-          ScannerRuntimeBus.confirmCounterOfferSent(pending.decision)
+          ScannerRuntimeBus.confirmCounterOfferSent(pending.decision, pending.offerKey)
           true
         } else {
           false

@@ -25,6 +25,7 @@ data class RideOfferInput(
   val noteText: String = "",
   val isPackageOrDelivery: Boolean = false,
   val vehicleHint: String = "",
+  val hasPassengerTripsInfo: Boolean = true,
 )
 
 sealed interface OfferDecision {
@@ -312,7 +313,7 @@ object RideCalculationEngine {
           "Calificación ${offer.passengerRating} menor al mínimo ${profile.minPassengerRating}",
       )
     }
-    if (offer.passengerTrips < profile.minPassengerTrips.toInt()) {
+    if (offer.hasPassengerTripsInfo && offer.passengerTrips < profile.minPassengerTrips.toInt()) {
       return OfferDecision.Reject(
         action = ScanAction.RECHAZADO,
         pickupMeters = pickupMeters,

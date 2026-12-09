@@ -55,6 +55,25 @@ object ScannerRuntimeBus {
     ((ScanAction, String, Int, Int, Int, Int, Int, Int) -> Unit)? = null
 
   private var lockoutTickerJob: Job? = null
+  private val announcedOffers = LinkedHashMap<String, Long>()
+  private const val OFFER_ANNOUNCE_COOLDOWN_MS = 120_000L
+
+  @Synchronized
+  private fun tryMarkOfferAnnounced(offerKey: String, actionTag: String): Boolean {
+    if (offerKey.isBlank()) return true
+    val now = System.currentTimeMillis()
+    val compositeKey = "$actionTag|$offerKey"
+    val lastAt = announcedOffers[compositeKey]
+    if (lastAt != null && (now - lastAt) < OFFER_ANNOUNCE_COOLDOWN_MS) {
+      return false
+    }
+    announcedOffers[compositeKey] = now
+    while (announcedOffers.size > 64) {
+      val eldest = announcedOffers.entries.firstOrNull()?.key ?: break
+      announcedOffers.remove(eldest)
+    }
+    return true
+  }
 
   fun syncConfig(profile: UserProfile, zones: List<BlockedZone>) {
     activeProfile = profile
@@ -69,6 +88,7 @@ object ScannerRuntimeBus {
   fun setScannerEnabled(enabled: Boolean) {
     if (!enabled) {
       guard.resetDebounce()
+      synchronized(this) { announcedOffers.clear() }
     }
     _telemetry.update {
       it.copy(
@@ -236,7 +256,7 @@ object ScannerRuntimeBus {
           }
         } else {
           if (decision.isAirportHighValue) {
-            VoiceAnnouncer.announceAirportHighValue(decision.counterFare)
+            VoiceAnnouncer.announceAirportHighValue(decision.counterFare, isCounterOffer = true)
           } else {
             VoiceAnnouncer.announceCounterOfferSent(decision.counterFare)
           }
@@ -262,9 +282,6 @@ object ScannerRuntimeBus {
       }
 
       is OfferDecision.Reject -> {
-        if (decision.action == ScanAction.ZONA_BLOQUEADA && decision.matchedZoneName != null) {
-          VoiceAnnouncer.announceBlockedZone(decision.matchedZoneName, isNearOnly = false)
-        }
         emitEvent(
           action = decision.action,
           summary = decision.reason,
@@ -287,9 +304,10 @@ object ScannerRuntimeBus {
     return decision
   }
 
-  fun confirmServiceTaken(decision: OfferDecision.AcceptFast) {
+  fun confirmServiceTaken(decision: OfferDecision.AcceptFast, offerKey: String = "") {
+    if (!tryMarkOfferAnnounced(offerKey, "ACCEPT")) return
     if (decision.isAirportHighValue) {
-      VoiceAnnouncer.announceAirportHighValue(decision.fare)
+      VoiceAnnouncer.announceAirportHighValue(decision.fare, isCounterOffer = false)
     } else {
       VoiceAnnouncer.announceServiceTaken(decision.fare)
     }
@@ -316,9 +334,10 @@ object ScannerRuntimeBus {
     }
   }
 
-  fun confirmCounterOfferSent(decision: OfferDecision.SendCounterOffer) {
+  fun confirmCounterOfferSent(decision: OfferDecision.SendCounterOffer, offerKey: String = "") {
+    if (!tryMarkOfferAnnounced(offerKey, "COUNTER")) return
     if (decision.isAirportHighValue) {
-      VoiceAnnouncer.announceAirportHighValue(decision.counterFare)
+      VoiceAnnouncer.announceAirportHighValue(decision.counterFare, isCounterOffer = true)
     } else {
       VoiceAnnouncer.announceCounterOfferSent(decision.counterFare)
     }

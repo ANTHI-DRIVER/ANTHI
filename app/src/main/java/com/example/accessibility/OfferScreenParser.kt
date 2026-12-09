@@ -16,8 +16,8 @@ object OfferScreenParser {
   const val DETAIL_LOAD_DELAY_MS = 500L
   const val COUNTER_INPUT_DELAY_MS = 500L
   const val VERIFICATION_TIMEOUT_MS = 5500L
-  const val REJECTED_OFFER_COOLDOWN_MS = 10_000L
-  const val DISMISSED_OFFER_COOLDOWN_MS = 15_000L
+  const val REJECTED_OFFER_COOLDOWN_MS = 45_000L
+  const val DISMISSED_OFFER_COOLDOWN_MS = 30_000L
 
   val ACCEPT_BUTTON_KEYWORDS = listOf("aceptar", "tomar", "confirmar viaje", "confirmar")
   val EDIT_PRICE_KEYWORDS =
@@ -41,7 +41,7 @@ object OfferScreenParser {
   val EXCLUDED_ACTION_KEYWORDS =
     listOf("cancelar", "rechazar", "omitir", "cerrar", "volver", "atrás", "atras")
   val LIST_CARD_SKIP_KEYWORDS =
-    listOf("rechazar", "omitir", "descartar", "saltar", "ignorar")
+    listOf("rechazar", "omitir", "descartar", "saltar", "ignorar", "ocultar", "no me interesa", "dismiss", "hide")
   val DETAIL_DISMISS_KEYWORDS =
     listOf("rechazar", "omitir", "descartar", "cerrar", "cancelar", "volver")
   val RATING_COMPLETE_KEYWORDS =
@@ -51,13 +51,22 @@ object OfferScreenParser {
       "en camino",
       "llegué",
       "llegue",
+      "llegué al punto",
+      "he llegado",
+      "estoy aquí",
+      "estoy aqui",
       "recoger",
+      "ir a recoger",
       "iniciar viaje",
       "ir al punto",
       "solicitud aceptada",
       "viaje aceptado",
       "cancelar viaje",
       "contactar al pasajero",
+      "llamar al pasajero",
+      "mensaje al pasajero",
+      "pasajero esperando",
+      "ver ruta",
     )
   val COUNTER_SENT_KEYWORDS =
     listOf(
@@ -65,8 +74,11 @@ object OfferScreenParser {
       "contraoferta enviada",
       "esperando respuesta",
       "retirar oferta",
+      "cancelar oferta",
       "tu oferta",
+      "tu tarifa",
       "propuesta enviada",
+      "ofreciste",
     )
   private val AVATAR_PROFILE_KEYWORDS =
     listOf(
@@ -143,6 +155,33 @@ object OfferScreenParser {
     return findActionNodeByKeywords(root, COUNTER_SUBMIT_KEYWORDS, EXCLUDED_ACTION_KEYWORDS) != null
   }
 
+  fun hasAcceptedRideConfirmation(joinedLower: String): Boolean =
+    !containsNotAvailable(joinedLower) &&
+      ACCEPTED_STATE_KEYWORDS.any { joinedLower.contains(it) }
+
+  fun hasCounterOfferConfirmation(joinedLower: String, counterFare: Int): Boolean {
+    if (containsNotAvailable(joinedLower)) return false
+    if (COUNTER_SENT_KEYWORDS.any { joinedLower.contains(it) }) return true
+    val digits = counterFare.toString()
+    val hasWaitCue =
+      joinedLower.contains("esperando") ||
+        joinedLower.contains("retirar") ||
+        joinedLower.contains("oferta")
+    if (hasWaitCue) {
+      val digitsOnly = joinedLower.filter { it.isDigit() }
+      if (digitsOnly.contains(digits)) return true
+    }
+    return false
+  }
+
+  fun hasOfferSheetControls(root: AccessibilityNodeInfo): Boolean =
+    findActionNodeByKeywords(root, ACCEPT_BUTTON_KEYWORDS, EXCLUDED_ACTION_KEYWORDS) != null ||
+      findEditableEditText(root) != null ||
+      findActionNodeByKeywords(root, COUNTER_SUBMIT_KEYWORDS, EXCLUDED_ACTION_KEYWORDS) != null
+
+  fun findCardDismissButton(cardNode: AccessibilityNodeInfo): AccessibilityNodeInfo? =
+    findActionNodeByKeywords(cardNode, LIST_CARD_SKIP_KEYWORDS, ACCEPT_BUTTON_KEYWORDS)
+
   fun findCandidateCardNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
     val cards = mutableListOf<AccessibilityNodeInfo>()
     val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -150,10 +189,21 @@ object OfferScreenParser {
     while (queue.isNotEmpty() && cards.size < 12) {
       val node = queue.removeFirst()
       val cls = node.className?.toString() ?: ""
-      if (cls.contains("RecyclerView") || cls.contains("ListView") || cls.contains("ScrollView")) {
-        for (i in 0 until node.childCount) {
-          node.getChild(i)?.let { child ->
-            if (child.childCount > 0) cards.add(child)
+      val isScrollContainer =
+        cls.contains("RecyclerView") || cls.contains("ListView") || cls.contains("ScrollView")
+      if (isScrollContainer) {
+        var container: AccessibilityNodeInfo = node
+        if (cls.contains("ScrollView") && container.childCount == 1) {
+          val onlyChild = container.getChild(0)
+          if (onlyChild != null && onlyChild.childCount > 1) {
+            container = onlyChild
+          }
+        }
+        for (i in 0 until container.childCount) {
+          container.getChild(i)?.let { child ->
+            if (child.childCount > 0 && cards.size < 12) {
+              cards.add(child)
+            }
           }
         }
       } else {
@@ -169,36 +219,55 @@ object OfferScreenParser {
     val distances = mutableListOf<String>()
     var fare = 0
     var rating = 5.0
-    var trips = 20
+    var trips = 0
+    var tripsDetected = false
     val addresses = mutableListOf<String>()
     var hasStops = false
     var note = ""
     var vehicleHint = ""
 
     for (line in texts) {
-      val lower = line.lowercase()
-      DIST_REGEX.findAll(line).forEach { m -> distances.add(m.value) }
-      FARE_REGEX.find(line)?.let { m ->
+      val trimmed = line.trim()
+      val lower = trimmed.lowercase()
+      DIST_REGEX.findAll(trimmed).forEach { m -> distances.add(m.value) }
+      FARE_REGEX.find(trimmed)?.let { m ->
         val digits = m.groupValues[1].replace(".", "").replace(",", "").toIntOrNull()
         if (digits != null && digits >= 1000) fare = maxOf(fare, digits)
       }
-      if (lower.contains("★") || lower.contains("estrella") || lower.contains("(")) {
-        RATING_REGEX.find(line)?.groupValues?.getOrNull(1)?.replace(",", ".")?.toDoubleOrNull()?.let {
+      if (
+        PURE_RATING_REGEX.matches(trimmed) ||
+          lower.contains("★") ||
+          lower.contains("⭐") ||
+          lower.contains("estrella") ||
+          lower.contains("(")
+      ) {
+        RATING_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.replace(",", ".")?.toDoubleOrNull()?.let {
           rating = it
         }
       }
-      TRIPS_REGEX.find(line)?.let { m ->
+      TRIPS_REGEX.find(trimmed)?.let { m ->
         val count = (m.groupValues[1].ifEmpty { m.groupValues[2] }).toIntOrNull()
-        if (count != null) trips = count
+        if (count != null) {
+          trips = count
+          tripsDetected = true
+        }
       }
       if (lower.contains("parada") || lower.contains("stop")) hasStops = true
       if (lower.contains("nota:") || lower.contains("comentario:") || lower.contains("llevo ")) {
-        note = line
+        note = trimmed
       }
       if (lower.contains("moto")) vehicleHint = "moto"
-      if (line.length in 6..80 && !line.startsWith("$") && DIST_REGEX.find(line) == null) {
-        if (!lower.contains("aceptar") && !lower.contains("ofrecer") && !lower.contains("cancelar")) {
-          addresses.add(line)
+      if (trimmed.length in 6..80 && !trimmed.startsWith("$") && DIST_REGEX.find(trimmed) == null) {
+        if (
+          !lower.contains("aceptar") &&
+            !lower.contains("ofrecer") &&
+            !lower.contains("cancelar") &&
+            !lower.contains("rechazar") &&
+            !lower.contains("omitir") &&
+            !lower.contains("ocultar") &&
+            !lower.contains("descartar")
+        ) {
+          addresses.add(trimmed)
         }
       }
     }
@@ -210,12 +279,13 @@ object OfferScreenParser {
       tripRaw = distances[1],
       fare = fare,
       passengerRating = rating,
-      passengerTrips = trips,
+      passengerTrips = if (tripsDetected) trips else 20,
       pickupAddress = addresses.getOrNull(0) ?: "",
       destinationAddress = addresses.getOrNull(1) ?: "",
       hasStops = hasStops,
       noteText = note,
       vehicleHint = vehicleHint,
+      hasPassengerTripsInfo = tripsDetected,
     )
   }
 

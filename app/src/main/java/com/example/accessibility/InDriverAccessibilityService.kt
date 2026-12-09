@@ -92,43 +92,51 @@ class InDriverAccessibilityService : AccessibilityService() {
 
     if (executor.isBusy()) return
 
-    // 4. Escanear tarjetas de la sábana aplicando anti-rebote y evaluación
+    // 4. Escanear tarjetas de la sábana aplicando anti-rebote, descarte rápido y evaluación
     val candidateNodes = OfferScreenParser.findCandidateCardNodes(root)
-    for (cardNode in candidateNodes) {
-      val cardTexts = mutableListOf<String>()
-      OfferScreenParser.collectVisibleTexts(cardNode, cardTexts)
-      val parsedCard = OfferScreenParser.parseOfferFromTexts(cardTexts) ?: continue
-      val offerKey = OfferScreenParser.buildOfferKey(parsedCard)
-      if (executor.isOfferTemporarilySkipped(offerKey)) continue
+    if (candidateNodes.isNotEmpty()) {
+      for (cardNode in candidateNodes) {
+        val cardTexts = mutableListOf<String>()
+        OfferScreenParser.collectVisibleTexts(cardNode, cardTexts)
+        val parsedCard = OfferScreenParser.parseOfferFromTexts(cardTexts) ?: continue
+        val offerKey = OfferScreenParser.buildOfferKey(parsedCard)
+        if (executor.isOfferTemporarilySkipped(offerKey)) continue
 
-      val decision =
-        ScannerRuntimeBus.evaluateAndRecord(parsedCard, fromAccessibility = true) ?: continue
-      when (decision) {
-        is OfferDecision.AcceptFast,
-        is OfferDecision.SendCounterOffer -> {
-          val alreadyOnDetail =
-            OfferScreenParser.hasDetailActionControls(cardNode) ||
-              (candidateNodes.size <= 1 && OfferScreenParser.hasDetailActionControls(root))
-          val safeTarget =
-            if (alreadyOnDetail) null else OfferScreenParser.findSafeCardOpenTarget(cardNode)
-          if (!alreadyOnDetail && safeTarget == null) {
-            executor.markOfferSkipped(offerKey, OfferScreenParser.REJECTED_OFFER_COOLDOWN_MS)
-            continue
+        val decision =
+          ScannerRuntimeBus.evaluateAndRecord(parsedCard, fromAccessibility = true) ?: continue
+        when (decision) {
+          is OfferDecision.AcceptFast,
+          is OfferDecision.SendCounterOffer -> {
+            val cardHasControls = OfferScreenParser.hasDetailActionControls(cardNode)
+            val alreadyOnDetail =
+              cardHasControls ||
+                (candidateNodes.size <= 1 && OfferScreenParser.hasDetailActionControls(root))
+            val safeTarget =
+              if (alreadyOnDetail) null else OfferScreenParser.findSafeCardOpenTarget(cardNode)
+            if (!alreadyOnDetail && safeTarget == null) {
+              executor.markOfferSkipped(offerKey, OfferScreenParser.REJECTED_OFFER_COOLDOWN_MS)
+              continue
+            }
+            executor.launchDecisionSequence(
+              decision = decision,
+              offerKey = offerKey,
+              alreadyOnDetail = alreadyOnDetail,
+              safeCardTarget = safeTarget,
+              scopedCardNode = if (cardHasControls) cardNode else null,
+            )
+            return
           }
-          executor.launchDecisionSequence(
-            decision = decision,
-            offerKey = offerKey,
-            alreadyOnDetail = alreadyOnDetail,
-            safeCardTarget = safeTarget,
-          )
-          return
+          is OfferDecision.Reject -> {
+            if (executor.dismissRejectedCardOnList(cardNode, offerKey)) {
+              return
+            }
+          }
         }
-        is OfferDecision.Reject ->
-          executor.markOfferSkipped(offerKey, OfferScreenParser.REJECTED_OFFER_COOLDOWN_MS)
       }
+      return
     }
 
-    // Fallback: detalle abierto directamente
+    // 5. Vista de detalle abierta directamente (sin lista de tarjetas)
     val parsedOffer = OfferScreenParser.parseOfferFromTexts(allTexts) ?: return
     val offerKey = OfferScreenParser.buildOfferKey(parsedOffer)
     if (executor.isOfferTemporarilySkipped(offerKey)) return
@@ -150,8 +158,7 @@ class InDriverAccessibilityService : AccessibilityService() {
           safeCardTarget = null,
         )
       }
-      is OfferDecision.Reject ->
-        executor.markOfferSkipped(offerKey, OfferScreenParser.REJECTED_OFFER_COOLDOWN_MS)
+      is OfferDecision.Reject -> executor.dismissRejectedDetail(root, offerKey)
     }
   }
 

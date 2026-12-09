@@ -29,9 +29,9 @@ object VoiceAnnouncer {
   private val _voiceEnabled = MutableStateFlow(true)
   val voiceEnabled: StateFlow<Boolean> = _voiceEnabled.asStateFlow()
 
+  private const val REPEAT_COOLDOWN_MS = 6000L
+  private val recentAnnouncements = LinkedHashMap<String, Long>()
   private var lastZoneAlertAtMs: Long = 0L
-  private var lastSpokenText: String = ""
-  private var lastSpokenAtMs: Long = 0L
 
   init {
     scope.launch {
@@ -84,10 +84,17 @@ object VoiceAnnouncer {
 
   fun announce(text: String, urgent: Boolean = true) {
     if (!_voiceEnabled.value) return
+    val normalized = text.trim().lowercase()
+    if (normalized.isEmpty()) return
     val now = System.currentTimeMillis()
-    if (text == lastSpokenText && (now - lastSpokenAtMs) < 2500L) return
-    lastSpokenText = text
-    lastSpokenAtMs = now
+    synchronized(recentAnnouncements) {
+      val prevAt = recentAnnouncements[normalized]
+      if (prevAt != null && (now - prevAt) < REPEAT_COOLDOWN_MS) return
+      recentAnnouncements[normalized] = now
+      if (recentAnnouncements.size > 24) {
+        recentAnnouncements.entries.removeIf { (now - it.value) >= REPEAT_COOLDOWN_MS }
+      }
+    }
     speechQueue.trySend(text to urgent)
   }
 
@@ -110,8 +117,13 @@ object VoiceAnnouncer {
     }
   }
 
-  fun announceAirportHighValue(fare: Int) =
-    announce("Servicio aeropuerto o alto valor por $fare pesos.", urgent = true)
+  fun announceAirportHighValue(fare: Int, isCounterOffer: Boolean = false) {
+    if (isCounterOffer) {
+      announce("Aeropuerto: contraoferta enviada a $fare pesos.", urgent = true)
+    } else {
+      announce("Aeropuerto: servicio tomado por $fare pesos.", urgent = true)
+    }
+  }
 
   fun announceScanResumed() = announce("Escaneo reanudado.", urgent = false)
 
