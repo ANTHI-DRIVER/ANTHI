@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ouro — Acceso y Descarga APK</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#131a26; --accent:#00e676; --text:#f1f5f9; --muted:#94a3b8; }
+    * { box-sizing:border-box; font-family:system-ui,sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); display:grid; place-items:center; min-height:100vh; padding:16px; }
+    .card { width:100%; max-width:400px; background:var(--card); border:1px solid #1e293b; border-radius:16px; padding:24px; }
+    h1 { margin:0 0 6px; font-size:1.4rem; }
+    p { margin:0 0 18px; color:var(--muted); font-size:.9rem; }
+    input, button { width:100%; padding:12px; border-radius:10px; border:1px solid #334155; background:#0f172a; color:var(--text); margin-bottom:12px; font-size:.95rem; }
+    button { background:var(--accent); color:#052e16; font-weight:700; border:none; cursor:pointer; }
+    button.sec { background:#1e293b; color:var(--text); }
+    .hidden { display:none; }
+    .code-box { background:#090d14; padding:12px; border-radius:10px; font-family:monospace; font-size:1.1rem; text-align:center; letter-spacing:2px; color:var(--accent); margin-bottom:12px; border:1px dashed #334155; }
+  </style>
+</head>
+<body>
+  <div class="card" id="loginView">
+    <h1>Ouro inDriver</h1>
+    <p>Inicia sesión para descargar el APK y gestionar activaciones.</p>
+    <input type="text" id="user" placeholder="Usuario o correo" required />
+    <input type="password" id="pass" placeholder="Contraseña" required />
+    <button onclick="login()">Ingresar</button>
+    <small id="err" style="color:#f87171"></small>
+  </div>
+
+  <div class="card hidden" id="dashView">
+    <h1>Panel Ouro</h1>
+    <p>Descarga el APK oficial y genera el código de activación vinculado.</p>
+    <a id="apkLink" href="./releases/latest/download/app-debug.apk" download>
+      <button type="button">⬇ Descargar APK Ouro</button>
+    </a>
+    <hr style="border-color:#1e293b; margin:16px 0;">
+    <input type="text" id="placa" placeholder="Placa (ej. ABC123)" />
+    <input type="tel" id="cel" placeholder="Celular conductor" />
+    <button class="sec" onclick="genCode()">Generar Código Admin</button>
+    <div class="code-box hidden" id="codeOut"></div>
+    <button class="sec" onclick="logout()">Cerrar sesión</button>
+  </div>
+
+  <script>
+    const AUTH_KEY = 'ouro_session';
+    // Reemplaza por tu validación Firebase / backend existente si aplica
+    function login() {
+      const u = document.getElementById('user').value.trim();
+      const p = document.getElementById('pass').value.trim();
+      if (!u || !p) { document.getElementById('err').textContent = 'Completa usuario y contraseña.'; return; }
+      localStorage.setItem(AUTH_KEY, JSON.stringify({ u, ts: Date.now() }));
+      render();
+    }
+    function logout() { localStorage.removeItem(AUTH_KEY); render(); }
+    function genCode() {
+      const placa = document.getElementById('placa').value.trim().toUpperCase();
+      const cel = document.getElementById('cel').value.trim();
+      if (!placa || !cel) return alert('Ingresa placa y celular');
+      const raw = btoa(`${placa}:${cel.slice(-4)}:${Date.now().toString(36)}`).replace(/=/g,'').slice(0,10).toUpperCase();
+      const box = document.getElementById('codeOut');
+      box.textContent = `OURO-${raw}`;
+      box.classList.remove('hidden');
+    }
+    function render() {
+      const ok = !!localStorage.getItem(AUTH_KEY);
+      document.getElementById('loginView').classList.toggle('hidden', ok);
+      document.getElementById('dashView').classList.toggle('hidden', !ok);
+    }
+    render();
+  </script>
+</body>
+</html>
