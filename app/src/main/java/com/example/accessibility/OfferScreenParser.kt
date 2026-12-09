@@ -68,10 +68,35 @@ object OfferScreenParser {
       "tu oferta",
       "propuesta enviada",
     )
+  private val AVATAR_PROFILE_KEYWORDS =
+    listOf(
+      "avatar",
+      "photo",
+      "foto",
+      "profile",
+      "perfil",
+      "user_image",
+      "passenger",
+      "pasajero",
+      "portrait",
+      "headshot",
+      "rating",
+      "estrella",
+      "star",
+      "calificacion",
+      "calificación",
+      "viajes",
+      "trips",
+      "user_name",
+      "driver_name",
+      "passenger_name",
+    )
 
   private val DIST_REGEX = Regex("""\b\d+(?:[.,]\d+)?\s*(?:km|mts?|m)\b""", RegexOption.IGNORE_CASE)
   private val FARE_REGEX = Regex("""\$\s*([\d.,]{3,})""")
   private val RATING_REGEX = Regex("""\b([1-5][.,]\d{1,2})\b""")
+  private val PURE_RATING_REGEX = Regex("""^[★⭐\s]*[1-5][.,]\d{1,2}[★⭐\s]*$""")
+  private val PURE_TRIPS_REGEX = Regex("""^\(\d{1,5}\)$|^\d{1,5}\s*viajes?$""", RegexOption.IGNORE_CASE)
   private val TRIPS_REGEX = Regex("""\((\d{1,5})\)|\b(\d{1,5})\s*viajes?\b""", RegexOption.IGNORE_CASE)
 
   fun collectVisibleTexts(node: AccessibilityNodeInfo?, out: MutableList<String>) {
@@ -209,6 +234,7 @@ object OfferScreenParser {
       val combined = "$visibleLabel $idLower"
       if (
         combined.isNotBlank() &&
+          !isAvatarOrProfileNode(node) &&
           keywords.any { visibleLabel.contains(it) || idLower.contains(it) } &&
           excluded.none { visibleLabel.contains(it) } &&
           hasClickableAncestor(node)
@@ -235,17 +261,23 @@ object OfferScreenParser {
       val node = queue.removeFirst()
       val cls = node.className?.toString() ?: ""
       val label = nodeLabelCombined(node)
-      val isIconOrSmallBtn =
-        (cls.contains("ImageView") || cls.contains("ImageButton") || cls.contains("Button")) &&
+      val isControlButton =
+        (cls.contains("ImageButton") || cls.contains("Button")) &&
           node.isClickable &&
+          !isAvatarOrProfileNode(node) &&
           EXCLUDED_ACTION_KEYWORDS.none { label.contains(it) } &&
           ACCEPT_BUTTON_KEYWORDS.none { label.contains(it) }
-      if (isIconOrSmallBtn) {
+      if (isControlButton) {
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        if (!rect.isEmpty && rect.width() <= 280 && rect.height() <= 220) {
+        if (
+          !rect.isEmpty &&
+            rect.width() <= 280 &&
+            rect.height() <= 220 &&
+            rect.centerX() >= fareRect.left
+        ) {
           val dy = abs(rect.centerY() - fareRect.centerY())
-          if (dy <= 140) {
+          if (dy <= 110) {
             val dx = abs(rect.centerX() - fareRect.centerX())
             val score = dy * 2 + dx
             if (score < bestScore) {
@@ -260,6 +292,56 @@ object OfferScreenParser {
       }
     }
     return bestNode
+  }
+
+  fun findSafeCardOpenTarget(cardNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    var fallbackAddressNode: AccessibilityNodeInfo? = null
+    val queue = ArrayDeque<AccessibilityNodeInfo>()
+    queue.add(cardNode)
+    while (queue.isNotEmpty()) {
+      val node = queue.removeFirst()
+      if (!isAvatarOrProfileNode(node)) {
+        val text = node.text?.toString()?.trim() ?: ""
+        val rect = Rect().also { node.getBoundsInScreen(it) }
+        if (!rect.isEmpty && text.isNotEmpty()) {
+          if (FARE_REGEX.containsMatchIn(text)) return node
+          if (fallbackAddressNode == null && text.length >= 10 && DIST_REGEX.containsMatchIn(text)) {
+            fallbackAddressNode = node
+          }
+        }
+      }
+      for (i in 0 until node.childCount) {
+        node.getChild(i)?.let { queue.addLast(it) }
+      }
+    }
+    return fallbackAddressNode
+  }
+
+  fun isAvatarOrProfileNode(node: AccessibilityNodeInfo): Boolean {
+    var curr: AccessibilityNodeInfo? = node
+    var depth = 0
+    while (curr != null && depth <= 2) {
+      val text = curr.text?.toString()?.trim() ?: ""
+      val cd = curr.contentDescription?.toString()?.trim() ?: ""
+      val id = curr.viewIdResourceName ?: ""
+      val combined = "$text $cd $id".lowercase()
+      if (AVATAR_PROFILE_KEYWORDS.any { combined.contains(it) }) return true
+      if (depth == 0) {
+        val cls = curr.className?.toString() ?: ""
+        if (PURE_RATING_REGEX.matches(text) || PURE_TRIPS_REGEX.matches(text)) return true
+        if (
+          cls.contains("ImageView") &&
+            EDIT_PRICE_KEYWORDS.none { combined.contains(it) } &&
+            COUNTER_SUBMIT_KEYWORDS.none { combined.contains(it) } &&
+            ACCEPT_BUTTON_KEYWORDS.none { combined.contains(it) }
+        ) {
+          return true
+        }
+      }
+      curr = curr.parent
+      depth++
+    }
+    return false
   }
 
   fun findEditableEditText(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {

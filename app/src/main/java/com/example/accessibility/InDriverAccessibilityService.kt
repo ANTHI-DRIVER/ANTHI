@@ -1,7 +1,6 @@
 package com.example.accessibility
 
 import android.accessibilityservice.AccessibilityService
-import android.graphics.Rect
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.example.domain.OfferDecision
@@ -107,14 +106,20 @@ class InDriverAccessibilityService : AccessibilityService() {
       when (decision) {
         is OfferDecision.AcceptFast,
         is OfferDecision.SendCounterOffer -> {
-          val cardBounds = Rect().also { cardNode.getBoundsInScreen(it) }
-          val alreadyOnDetail = OfferScreenParser.hasDetailActionControls(root)
+          val alreadyOnDetail =
+            OfferScreenParser.hasDetailActionControls(cardNode) ||
+              OfferScreenParser.hasDetailActionControls(root)
+          val safeTarget =
+            if (alreadyOnDetail) null else OfferScreenParser.findSafeCardOpenTarget(cardNode)
+          if (!alreadyOnDetail && safeTarget == null) {
+            executor.markOfferSkipped(offerKey, OfferScreenParser.REJECTED_OFFER_COOLDOWN_MS)
+            continue
+          }
           executor.launchDecisionSequence(
             decision = decision,
             offerKey = offerKey,
             alreadyOnDetail = alreadyOnDetail,
-            cardToOpen = if (alreadyOnDetail) null else cardNode,
-            cardFallbackBounds = cardBounds,
+            safeCardTarget = safeTarget,
           )
           return
         }
@@ -134,12 +139,15 @@ class InDriverAccessibilityService : AccessibilityService() {
       is OfferDecision.AcceptFast,
       is OfferDecision.SendCounterOffer -> {
         val alreadyOnDetail = OfferScreenParser.hasDetailActionControls(root)
+        if (!alreadyOnDetail) {
+          executor.markOfferSkipped(offerKey, OfferScreenParser.REJECTED_OFFER_COOLDOWN_MS)
+          return
+        }
         executor.launchDecisionSequence(
           decision = decision,
           offerKey = offerKey,
-          alreadyOnDetail = alreadyOnDetail,
-          cardToOpen = null,
-          cardFallbackBounds = Rect(),
+          alreadyOnDetail = true,
+          safeCardTarget = null,
         )
       }
       is OfferDecision.Reject ->

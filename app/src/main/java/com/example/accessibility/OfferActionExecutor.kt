@@ -114,8 +114,7 @@ class OfferActionExecutor(
     decision: OfferDecision,
     offerKey: String,
     alreadyOnDetail: Boolean,
-    cardToOpen: AccessibilityNodeInfo?,
-    cardFallbackBounds: Rect,
+    safeCardTarget: AccessibilityNodeInfo?,
   ) {
     actionJob?.cancel()
     isExecutingAction = true
@@ -125,18 +124,16 @@ class OfferActionExecutor(
         try {
           if (!alreadyOnDetail) {
             val opened =
-              when {
-                cardToOpen != null -> clickOrTapNode(cardToOpen)
-                !cardFallbackBounds.isEmpty ->
-                  dispatchTapAndAwait(
-                    cardFallbackBounds.centerX().toFloat(),
-                    cardFallbackBounds.centerY().toFloat(),
-                  )
-                else -> false
-              }
+              if (safeCardTarget != null) clickOrTapNode(safeCardTarget) else false
             if (opened) {
               openedDetailFromList = true
               delay(OfferScreenParser.DETAIL_LOAD_DELAY_MS)
+            } else {
+              val latestRoot = service.rootInActiveWindow
+              if (latestRoot == null || !checkAndHandleNotAvailable(latestRoot)) {
+                markOfferSkipped(offerKey, OfferScreenParser.DISMISSED_OFFER_COOLDOWN_MS)
+              }
+              return@launch
             }
           }
 
@@ -408,20 +405,23 @@ class OfferActionExecutor(
   }
 
   private suspend fun clickOrTapNode(node: AccessibilityNodeInfo): Boolean {
+    if (OfferScreenParser.isAvatarOrProfileNode(node)) return false
+
     var clickable: AccessibilityNodeInfo? = node
     while (clickable != null && !clickable.isClickable) {
       clickable = clickable.parent
     }
-    if (clickable != null && clickable.isClickable) {
+    if (
+      clickable != null &&
+        clickable.isClickable &&
+        !OfferScreenParser.isAvatarOrProfileNode(clickable)
+    ) {
       if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
         return true
       }
     }
     val rect = Rect()
     node.getBoundsInScreen(rect)
-    if (rect.isEmpty && clickable != null) {
-      clickable.getBoundsInScreen(rect)
-    }
     if (rect.isEmpty) return false
     return dispatchTapAndAwait(rect.centerX().toFloat(), rect.centerY().toFloat())
   }
