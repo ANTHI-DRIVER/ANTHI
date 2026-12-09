@@ -190,59 +190,74 @@ object ScannerRuntimeBus {
 
     when (decision) {
       is OfferDecision.AcceptFast -> {
-        if (decision.isAirportHighValue) {
-          VoiceAnnouncer.announceAirportHighValue(decision.fare)
+        if (fromAccessibility) {
+          _telemetry.update {
+            it.copy(
+              scansCount = it.scansCount + 1,
+              lastSummary = "Ejecutando aceptación ($${decision.fare})...",
+            )
+          }
         } else {
-          VoiceAnnouncer.announceServiceTaken(decision.fare)
-        }
-        val action =
-          if (decision.isAirportHighValue) ScanAction.AEROPUERTO else ScanAction.ACEPTADO
-        emitEvent(
-          action = action,
-          summary = decision.reason,
-          pickupMeters = decision.pickupMeters,
-          tripMeters = decision.tripMeters,
-          totalMeters = decision.totalMeters,
-          fare = decision.fare,
-          counterFare = 0,
-          pricePerKm = decision.pricePerKm,
-        )
-        _telemetry.update {
-          it.copy(
-            scansCount = it.scansCount + 1,
-            acceptedCount = it.acceptedCount + 1,
-            inActiveRide = fromAccessibility,
-            statusLabel =
-              if (fromAccessibility) "Servicio tomado" else it.statusLabel,
-            lastAction = action,
-            lastSummary = decision.reason,
+          if (decision.isAirportHighValue) {
+            VoiceAnnouncer.announceAirportHighValue(decision.fare)
+          } else {
+            VoiceAnnouncer.announceServiceTaken(decision.fare)
+          }
+          val action =
+            if (decision.isAirportHighValue) ScanAction.AEROPUERTO else ScanAction.ACEPTADO
+          emitEvent(
+            action = action,
+            summary = decision.reason,
+            pickupMeters = decision.pickupMeters,
+            tripMeters = decision.tripMeters,
+            totalMeters = decision.totalMeters,
+            fare = decision.fare,
+            counterFare = 0,
+            pricePerKm = decision.pricePerKm,
           )
+          _telemetry.update {
+            it.copy(
+              scansCount = it.scansCount + 1,
+              acceptedCount = it.acceptedCount + 1,
+              lastAction = action,
+              lastSummary = decision.reason,
+            )
+          }
         }
       }
 
       is OfferDecision.SendCounterOffer -> {
-        if (decision.isAirportHighValue) {
-          VoiceAnnouncer.announceAirportHighValue(decision.counterFare)
+        if (fromAccessibility) {
+          _telemetry.update {
+            it.copy(
+              scansCount = it.scansCount + 1,
+              lastSummary = "Ejecutando contraoferta ($${decision.counterFare})...",
+            )
+          }
         } else {
-          VoiceAnnouncer.announceCounterOfferSent(decision.counterFare)
-        }
-        emitEvent(
-          action = ScanAction.CONTRAOFERTA,
-          summary = decision.reason,
-          pickupMeters = decision.pickupMeters,
-          tripMeters = decision.tripMeters,
-          totalMeters = decision.totalMeters,
-          fare = decision.currentFare,
-          counterFare = decision.counterFare,
-          pricePerKm = decision.currentPricePerKm,
-        )
-        _telemetry.update {
-          it.copy(
-            scansCount = it.scansCount + 1,
-            counterOffersCount = it.counterOffersCount + 1,
-            lastAction = ScanAction.CONTRAOFERTA,
-            lastSummary = decision.reason,
+          if (decision.isAirportHighValue) {
+            VoiceAnnouncer.announceAirportHighValue(decision.counterFare)
+          } else {
+            VoiceAnnouncer.announceCounterOfferSent(decision.counterFare)
+          }
+          emitEvent(
+            action = ScanAction.CONTRAOFERTA,
+            summary = decision.reason,
+            pickupMeters = decision.pickupMeters,
+            tripMeters = decision.tripMeters,
+            totalMeters = decision.totalMeters,
+            fare = decision.currentFare,
+            counterFare = decision.counterFare,
+            pricePerKm = decision.currentPricePerKm,
           )
+          _telemetry.update {
+            it.copy(
+              scansCount = it.scansCount + 1,
+              counterOffersCount = it.counterOffersCount + 1,
+              lastAction = ScanAction.CONTRAOFERTA,
+              lastSummary = decision.reason,
+            )
+          }
         }
       }
 
@@ -270,6 +285,60 @@ object ScannerRuntimeBus {
       }
     }
     return decision
+  }
+
+  fun confirmServiceTaken(decision: OfferDecision.AcceptFast) {
+    if (decision.isAirportHighValue) {
+      VoiceAnnouncer.announceAirportHighValue(decision.fare)
+    } else {
+      VoiceAnnouncer.announceServiceTaken(decision.fare)
+    }
+    val action =
+      if (decision.isAirportHighValue) ScanAction.AEROPUERTO else ScanAction.ACEPTADO
+    emitEvent(
+      action = action,
+      summary = decision.reason,
+      pickupMeters = decision.pickupMeters,
+      tripMeters = decision.tripMeters,
+      totalMeters = decision.totalMeters,
+      fare = decision.fare,
+      counterFare = 0,
+      pricePerKm = decision.pricePerKm,
+    )
+    _telemetry.update {
+      it.copy(
+        acceptedCount = it.acceptedCount + 1,
+        inActiveRide = true,
+        statusLabel = "Servicio tomado",
+        lastAction = action,
+        lastSummary = decision.reason,
+      )
+    }
+  }
+
+  fun confirmCounterOfferSent(decision: OfferDecision.SendCounterOffer) {
+    if (decision.isAirportHighValue) {
+      VoiceAnnouncer.announceAirportHighValue(decision.counterFare)
+    } else {
+      VoiceAnnouncer.announceCounterOfferSent(decision.counterFare)
+    }
+    emitEvent(
+      action = ScanAction.CONTRAOFERTA,
+      summary = decision.reason,
+      pickupMeters = decision.pickupMeters,
+      tripMeters = decision.tripMeters,
+      totalMeters = decision.totalMeters,
+      fare = decision.currentFare,
+      counterFare = decision.counterFare,
+      pricePerKm = decision.currentPricePerKm,
+    )
+    _telemetry.update {
+      it.copy(
+        counterOffersCount = it.counterOffersCount + 1,
+        lastAction = ScanAction.CONTRAOFERTA,
+        lastSummary = decision.reason,
+      )
+    }
   }
 
   private fun emitEvent(

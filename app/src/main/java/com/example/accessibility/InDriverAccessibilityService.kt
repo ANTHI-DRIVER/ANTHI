@@ -2,6 +2,9 @@ package com.example.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Path
@@ -27,25 +30,44 @@ import com.example.R
 import com.example.domain.OfferDecision
 import com.example.domain.RideOfferInput
 import com.example.voice.VoiceAnnouncer
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Servicio de Accesibilidad dedicado 100% a inDriver:
  * - Escanea la sábana y tarjetas de oferta sin bloqueo.
  * - Detecta "NO DISPONIBLE" y activa bloqueo de 30000 ms.
  * - Calcula distancia unificada en metros y $/km.
- * - Envía contraoferta automática o dispara clic rápido en milisegundos.
+ * - Ejecuta espera de detalle (500 ms), clic/toque físico por coordenadas y flujo completo de contraoferta.
+ * - Solo anuncia por voz cuando la siguiente actualización de pantalla confirma aceptación o envío.
  * - Detecta fin y calificación de viaje para reanudar automáticamente el escaneo.
  * - Muestra burbuja flotante compacta y arrastrable con el ícono de la app + acceso rápido a escaneo y voz.
  */
 class InDriverAccessibilityService : AccessibilityService() {
+
+  private sealed interface PendingActionVerification {
+    val createdAtMs: Long
+
+    data class Accept(
+      val decision: OfferDecision.AcceptFast,
+      override val createdAtMs: Long,
+    ) : PendingActionVerification
+
+    data class CounterOffer(
+      val decision: OfferDecision.SendCounterOffer,
+      override val createdAtMs: Long,
+    ) : PendingActionVerification
+  }
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var overlayRoot: View? = null
@@ -56,6 +78,9 @@ class InDriverAccessibilityService : AccessibilityService() {
   private var toggleVoiceBtn: TextView? = null
   private var isBubbleExpanded = false
   private var uiJob: Job? = null
+  private var actionJob: Job? = null
+
+  @Volatile private var pendingVerification: PendingActionVerification? = null
 
   override fun onServiceConnected() {
     super.onServiceConnected()
@@ -66,6 +91,10 @@ class InDriverAccessibilityService : AccessibilityService() {
       serviceScope.launch {
         launch {
           ScannerRuntimeBus.telemetry.collectLatest { state ->
+            if (!state.scannerEnabled) {
+              actionJob?.cancel()
+              pendingVerification = null
+            }
             updateBubbleUi(state)
           }
         }
@@ -97,25 +126,40 @@ class InDriverAccessibilityService : AccessibilityService() {
           joinedLower.contains("viaje finalizado") ||
           joinedLower.contains("volver a solicitudes"))
     ) {
-      clickActionNodeByText(root, listOf("listo", "enviar", "calificar", "omitir", "volver"))
+      pendingVerification = null
+      actionJob?.cancel()
+      clickActionNodeByTextSync(root, listOf("listo", "enviar", "calificar", "omitir", "volver"))
       ScannerRuntimeBus.onRideCompletedAndRated()
       return
     }
 
-    if (!ScannerRuntimeBus.telemetry.value.scannerEnabled) return
+    if (!ScannerRuntimeBus.telemetry.value.scannerEnabled) {
+      pendingVerification = null
+      actionJob?.cancel()
+      return
+    }
 
-    // 2. Detectar "NO DISPONIBLE" para activar bloqueo de 30000 ms
-    if (
-      joinedLower.contains("no disponible") ||
-        joinedLower.contains("ya no está disponible") ||
-        joinedLower.contains("oferta tomada") ||
-        joinedLower.contains("tomado por otro")
-    ) {
+    // 2. Detectar "NO DISPONIBLE" primero para cancelar cualquier confirmación/voz pendiente
+    if (containsNotAvailable(joinedLower)) {
+      pendingVerification = null
+      actionJob?.cancel()
       ScannerRuntimeBus.onNotAvailableDetected()
       return
     }
 
-    // 3. Escanear tarjetas individuales de la sábana o la tarjeta de detalle abierta
+    // 3. Verificar en la actualización de ventana si la acción previa realmente se confirmó
+    if (pendingVerification != null) {
+      if (verifyPendingActionOnScreen(root, joinedLower)) {
+        return
+      }
+      // Mientras esperamos confirmación dentro de la ventana de verificación, no lanzar otro clic
+      if (pendingVerification != null) return
+    }
+
+    // Evitar solapar secuencias de clic / espera de 500 ms
+    if (actionJob?.isActive == true) return
+
+    // 4. Escanear tarjetas individuales de la sábana o la tarjeta de detalle abierta
     val candidateNodes = findCandidateCardNodes(root)
     for (cardNode in candidateNodes) {
       val cardTexts = mutableListOf<String>()
@@ -123,47 +167,234 @@ class InDriverAccessibilityService : AccessibilityService() {
       val parsedCard = parseOfferFromTexts(cardTexts) ?: continue
       val decision =
         ScannerRuntimeBus.evaluateAndRecord(parsedCard, fromAccessibility = true) ?: continue
-      if (executeDecisionOnNode(cardNode, root, decision)) return
+      if (decision is OfferDecision.AcceptFast || decision is OfferDecision.SendCounterOffer) {
+        val cardBounds = Rect().also { cardNode.getBoundsInScreen(it) }
+        val alreadyOnDetail = hasDetailActionControls(root)
+        launchDecisionSequence(
+          decision = decision,
+          alreadyOnDetail = alreadyOnDetail,
+          cardToOpen = if (alreadyOnDetail) null else cardNode,
+          cardFallbackBounds = cardBounds,
+        )
+        return
+      }
     }
 
     // Fallback: pantalla de oferta abierta directamente
     val parsedOffer = parseOfferFromTexts(allTexts) ?: return
     val decision = ScannerRuntimeBus.evaluateAndRecord(parsedOffer, fromAccessibility = true) ?: return
-    executeDecisionOnNode(root, root, decision)
+    if (decision is OfferDecision.AcceptFast || decision is OfferDecision.SendCounterOffer) {
+      val alreadyOnDetail = hasDetailActionControls(root)
+      launchDecisionSequence(
+        decision = decision,
+        alreadyOnDetail = alreadyOnDetail,
+        cardToOpen = null,
+        cardFallbackBounds = Rect(),
+      )
+    }
   }
 
-  private fun executeDecisionOnNode(
-    targetScope: AccessibilityNodeInfo,
-    root: AccessibilityNodeInfo,
+  private fun launchDecisionSequence(
     decision: OfferDecision,
+    alreadyOnDetail: Boolean,
+    cardToOpen: AccessibilityNodeInfo?,
+    cardFallbackBounds: Rect,
+  ) {
+    actionJob?.cancel()
+    actionJob =
+      serviceScope.launch {
+        if (!alreadyOnDetail) {
+          val opened =
+            when {
+              cardToOpen != null -> clickOrTapNode(cardToOpen)
+              !cardFallbackBounds.isEmpty ->
+                dispatchTapAndAwait(
+                  cardFallbackBounds.centerX().toFloat(),
+                  cardFallbackBounds.centerY().toFloat(),
+                )
+              else -> false
+            }
+          if (opened) {
+            delay(DETAIL_LOAD_DELAY_MS)
+          }
+        }
+
+        val currentRoot = rootInActiveWindow ?: return@launch
+        val textsNow = mutableListOf<String>()
+        collectVisibleTexts(currentRoot, textsNow)
+        if (containsNotAvailable(textsNow.joinToString(" | ").lowercase())) {
+          pendingVerification = null
+          ScannerRuntimeBus.onNotAvailableDetected()
+          return@launch
+        }
+
+        when (decision) {
+          is OfferDecision.AcceptFast -> executeAcceptFlow(currentRoot, decision)
+          is OfferDecision.SendCounterOffer -> executeCounterOfferFlow(currentRoot, decision)
+          is OfferDecision.Reject -> Unit
+        }
+      }
+  }
+
+  private suspend fun executeAcceptFlow(
+    detailRoot: AccessibilityNodeInfo,
+    decision: OfferDecision.AcceptFast,
+  ) {
+    var acceptNode =
+      findActionNodeByKeywords(detailRoot, ACCEPT_BUTTON_KEYWORDS, EXCLUDED_ACTION_KEYWORDS)
+    if (acceptNode == null) {
+      // Breve reintento por si la vista de detalle terminó de inflarse unos milisegundos después
+      delay(220L)
+      val refreshedRoot = rootInActiveWindow ?: return
+      acceptNode =
+        findActionNodeByKeywords(refreshedRoot, ACCEPT_BUTTON_KEYWORDS, EXCLUDED_ACTION_KEYWORDS)
+    }
+    if (acceptNode == null) return
+
+    val triggered = clickOrTapNode(acceptNode)
+    if (triggered) {
+      pendingVerification =
+        PendingActionVerification.Accept(
+          decision = decision,
+          createdAtMs = System.currentTimeMillis(),
+        )
+      scheduleVerificationSafetyCheck()
+    }
+  }
+
+  private suspend fun executeCounterOfferFlow(
+    initialRoot: AccessibilityNodeInfo,
+    decision: OfferDecision.SendCounterOffer,
+  ) {
+    var workingRoot = initialRoot
+    var editField = findEditableEditText(workingRoot)
+
+    // 1. Si no está abierto el campo de tarifa, tocar el botón/lápiz/flecha de contraoferta y esperar 500 ms
+    if (editField == null) {
+      val editTrigger = findPriceEditTrigger(workingRoot)
+      if (editTrigger != null && clickOrTapNode(editTrigger)) {
+        delay(COUNTER_INPUT_DELAY_MS)
+        workingRoot = rootInActiveWindow ?: return
+        val textsNow = mutableListOf<String>()
+        collectVisibleTexts(workingRoot, textsNow)
+        if (containsNotAvailable(textsNow.joinToString(" | ").lowercase())) {
+          pendingVerification = null
+          ScannerRuntimeBus.onNotAvailableDetected()
+          return
+        }
+        editField = findEditableEditText(workingRoot)
+      }
+    }
+
+    // 2. Si el teclado/campo numérico abrió, enfocar e inyectar el valor calculado
+    if (editField != null) {
+      clickOrTapNode(editField)
+      editField.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+      delay(80L)
+
+      workingRoot = rootInActiveWindow ?: workingRoot
+      val activeEdit = findEditableEditText(workingRoot) ?: editField
+      setTextOrPaste(activeEdit, decision.counterFare.toString())
+      delay(120L)
+    }
+
+    // 3. Buscar y pulsar el botón de enviar / confirmar contraoferta
+    val submitRoot = rootInActiveWindow ?: workingRoot
+    val submitNode =
+      findActionNodeByKeywords(submitRoot, COUNTER_SUBMIT_KEYWORDS, EXCLUDED_ACTION_KEYWORDS)
+        ?: findActionNodeByKeywords(
+          submitRoot,
+          listOf("${decision.counterFare}", "ofrecer"),
+          EXCLUDED_ACTION_KEYWORDS,
+        )
+    if (submitNode == null) return
+
+    val triggered = clickOrTapNode(submitNode)
+    if (triggered) {
+      pendingVerification =
+        PendingActionVerification.CounterOffer(
+          decision = decision,
+          createdAtMs = System.currentTimeMillis(),
+        )
+      scheduleVerificationSafetyCheck()
+    }
+  }
+
+  private fun scheduleVerificationSafetyCheck() {
+    serviceScope.launch {
+      delay(380L)
+      val pending = pendingVerification ?: return@launch
+      val root = rootInActiveWindow ?: return@launch
+      val allTexts = mutableListOf<String>()
+      collectVisibleTexts(root, allTexts)
+      val joinedLower = allTexts.joinToString(" | ").lowercase()
+      if (containsNotAvailable(joinedLower)) {
+        pendingVerification = null
+        ScannerRuntimeBus.onNotAvailableDetected()
+        return@launch
+      }
+      verifyPendingActionOnScreen(root, joinedLower, pending)
+    }
+  }
+
+  private fun verifyPendingActionOnScreen(
+    root: AccessibilityNodeInfo,
+    joinedLower: String,
+    currentPending: PendingActionVerification? = pendingVerification,
   ): Boolean {
-    return when (decision) {
-      is OfferDecision.AcceptFast -> {
-        val clicked =
-          clickActionNodeByText(targetScope, listOf("aceptar", "tomar", "confirmar")) ||
-            clickActionNodeByText(root, listOf("aceptar", "tomar", "confirmar"))
-        if (clicked) {
+    val pending = currentPending ?: return false
+    val elapsed = System.currentTimeMillis() - pending.createdAtMs
+    if (elapsed > VERIFICATION_TIMEOUT_MS) {
+      pendingVerification = null
+      return false
+    }
+
+    return when (pending) {
+      is PendingActionVerification.Accept -> {
+        val acceptBtnStillVisible =
+          findActionNodeByKeywords(root, ACCEPT_BUTTON_KEYWORDS, EXCLUDED_ACTION_KEYWORDS) != null
+        val acceptedStateVisible = ACCEPTED_STATE_KEYWORDS.any { joinedLower.contains(it) }
+        if (acceptedStateVisible || !acceptBtnStillVisible) {
+          pendingVerification = null
+          ScannerRuntimeBus.confirmServiceTaken(pending.decision)
           true
         } else {
-          findAcceptButtonRectAndTap(targetScope) || findAcceptButtonRectAndTap(root)
+          false
         }
       }
 
-      is OfferDecision.SendCounterOffer -> {
-        val entered =
-          fillCounterOfferInput(targetScope, decision.counterFare) ||
-            fillCounterOfferInput(root, decision.counterFare)
-        if (entered) {
-          clickActionNodeByText(root, listOf("ofrecer", "enviar", "contraoferta", "confirmar"))
+      is PendingActionVerification.CounterOffer -> {
+        val counterSentVisible = COUNTER_SENT_KEYWORDS.any { joinedLower.contains(it) }
+        val submitStillVisible =
+          findActionNodeByKeywords(root, COUNTER_SUBMIT_KEYWORDS, EXCLUDED_ACTION_KEYWORDS) != null
+        val editStillVisible = findEditableEditText(root) != null
+        if (counterSentVisible || (!submitStillVisible && !editStillVisible)) {
+          pendingVerification = null
+          ScannerRuntimeBus.confirmCounterOfferSent(pending.decision)
+          true
         } else {
-          // En sábana, abrir la tarjeta o seleccionar chip rápido de tarifa
-          clickActionNodeByText(targetScope, listOf("${decision.counterFare}", "ofrecer")) ||
-            tapNodeCenter(targetScope)
+          false
         }
       }
-
-      is OfferDecision.Reject -> false
     }
+  }
+
+  private fun containsNotAvailable(joinedLower: String): Boolean =
+    joinedLower.contains("no disponible") ||
+      joinedLower.contains("ya no está disponible") ||
+      joinedLower.contains("oferta tomada") ||
+      joinedLower.contains("tomado por otro") ||
+      joinedLower.contains("ya fue tomado")
+
+  private fun hasDetailActionControls(root: AccessibilityNodeInfo): Boolean {
+    if (findActionNodeByKeywords(root, ACCEPT_BUTTON_KEYWORDS, EXCLUDED_ACTION_KEYWORDS) != null) {
+      return true
+    }
+    if (findEditableEditText(root) != null) return true
+    if (findActionNodeByKeywords(root, EDIT_PRICE_KEYWORDS, EXCLUDED_ACTION_KEYWORDS) != null) {
+      return true
+    }
+    return findActionNodeByKeywords(root, COUNTER_SUBMIT_KEYWORDS, EXCLUDED_ACTION_KEYWORDS) != null
   }
 
   private fun findCandidateCardNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
@@ -192,17 +423,53 @@ class InDriverAccessibilityService : AccessibilityService() {
     return cards
   }
 
-  private fun tapNodeCenter(node: AccessibilityNodeInfo): Boolean {
-    if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+  private suspend fun clickOrTapNode(node: AccessibilityNodeInfo): Boolean {
+    var clickable: AccessibilityNodeInfo? = node
+    while (clickable != null && !clickable.isClickable) {
+      clickable = clickable.parent
+    }
+    if (clickable != null && clickable.isClickable) {
+      if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        return true
+      }
+    }
     val rect = Rect()
     node.getBoundsInScreen(rect)
+    if (rect.isEmpty && clickable != null) {
+      clickable.getBoundsInScreen(rect)
+    }
     if (rect.isEmpty) return false
-    val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
+    return dispatchTapAndAwait(rect.centerX().toFloat(), rect.centerY().toFloat())
+  }
+
+  private suspend fun dispatchTapAndAwait(x: Float, y: Float): Boolean {
+    if (x < 0f || y < 0f) return false
+    val path = Path().apply { moveTo(x, y) }
     val gesture =
       GestureDescription.Builder()
-        .addStroke(GestureDescription.StrokeDescription(path, 0L, 12L))
+        .addStroke(GestureDescription.StrokeDescription(path, 0L, 25L))
         .build()
-    return dispatchGesture(gesture, null, null)
+    return withTimeoutOrNull(450L) {
+      suspendCancellableCoroutine { cont ->
+        val dispatched =
+          dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+              override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (cont.isActive) cont.resume(true)
+              }
+
+              override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (cont.isActive) cont.resume(false)
+              }
+            },
+            null,
+          )
+        if (!dispatched && cont.isActive) {
+          cont.resume(false)
+        }
+      }
+    } ?: false
   }
 
   override fun onInterrupt() {
@@ -211,6 +478,8 @@ class InDriverAccessibilityService : AccessibilityService() {
 
   override fun onDestroy() {
     super.onDestroy()
+    pendingVerification = null
+    actionJob?.cancel()
     ScannerRuntimeBus.setAccessibilityConnected(false)
     detachFloatingBubble()
     uiJob?.cancel()
@@ -285,70 +554,176 @@ class InDriverAccessibilityService : AccessibilityService() {
     )
   }
 
-  private fun clickActionNodeByText(root: AccessibilityNodeInfo, keywords: List<String>): Boolean {
+  private fun nodeLabelCombined(node: AccessibilityNodeInfo): String {
+    val t = node.text?.toString() ?: ""
+    val cd = node.contentDescription?.toString() ?: ""
+    val id = node.viewIdResourceName ?: ""
+    return "$t $cd $id".lowercase()
+  }
+
+  private fun hasClickableAncestor(node: AccessibilityNodeInfo, maxDepth: Int = 4): Boolean {
+    var curr: AccessibilityNodeInfo? = node
+    var depth = 0
+    while (curr != null && depth <= maxDepth) {
+      if (curr.isClickable) return true
+      curr = curr.parent
+      depth++
+    }
+    return false
+  }
+
+  private fun findActionNodeByKeywords(
+    root: AccessibilityNodeInfo,
+    keywords: List<String>,
+    excluded: List<String>,
+  ): AccessibilityNodeInfo? {
     val queue = ArrayDeque<AccessibilityNodeInfo>()
     queue.add(root)
     while (queue.isNotEmpty()) {
       val node = queue.removeFirst()
-      val label = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").lowercase()
-      if (keywords.any { label.contains(it) }) {
-        var target: AccessibilityNodeInfo? = node
-        while (target != null && !target.isClickable) {
-          target = target.parent
-        }
-        if (target != null && target.isClickable) {
-          return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }
+      val visibleLabel =
+        "${node.text?.toString() ?: ""} ${node.contentDescription?.toString() ?: ""}".lowercase().trim()
+      val idLower = (node.viewIdResourceName ?: "").lowercase()
+      val combined = "$visibleLabel $idLower"
+      if (
+        combined.isNotBlank() &&
+          keywords.any { visibleLabel.contains(it) || idLower.contains(it) } &&
+          excluded.none { visibleLabel.contains(it) } &&
+          hasClickableAncestor(node)
+      ) {
+        return node
       }
       for (i in 0 until node.childCount) {
         node.getChild(i)?.let { queue.addLast(it) }
       }
     }
-    return false
+    return null
   }
 
-  private fun fillCounterOfferInput(root: AccessibilityNodeInfo, targetFare: Int): Boolean {
+  private fun findPriceEditTrigger(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    // 1. Búsqueda por texto, descripción o resourceId (lápiz, flecha, editar tarifa, contraoferta)
+    val byKeyword = findActionNodeByKeywords(root, EDIT_PRICE_KEYWORDS, EXCLUDED_ACTION_KEYWORDS)
+    if (byKeyword != null) return byKeyword
+
+    // 2. Respaldo geométrico: ícono clicable (ImageView/ImageButton) junto al texto del precio ($)
+    val fareRect = findFareTextBounds(root) ?: return null
+    var bestNode: AccessibilityNodeInfo? = null
+    var bestScore = Int.MAX_VALUE
     val queue = ArrayDeque<AccessibilityNodeInfo>()
     queue.add(root)
     while (queue.isNotEmpty()) {
       val node = queue.removeFirst()
       val cls = node.className?.toString() ?: ""
-      if (cls.contains("EditText") && node.isEditable) {
-        val args = Bundle().apply {
-          putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetFare.toString())
+      val label = nodeLabelCombined(node)
+      val isIconOrSmallBtn =
+        (cls.contains("ImageView") || cls.contains("ImageButton") || cls.contains("Button")) &&
+          node.isClickable &&
+          EXCLUDED_ACTION_KEYWORDS.none { label.contains(it) } &&
+          ACCEPT_BUTTON_KEYWORDS.none { label.contains(it) }
+      if (isIconOrSmallBtn) {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.isEmpty && rect.width() <= 280 && rect.height() <= 220) {
+          val dy = abs(rect.centerY() - fareRect.centerY())
+          if (dy <= 140) {
+            val dx = abs(rect.centerX() - fareRect.centerX())
+            val score = dy * 2 + dx
+            if (score < bestScore) {
+              bestScore = score
+              bestNode = node
+            }
+          }
         }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
       }
       for (i in 0 until node.childCount) {
         node.getChild(i)?.let { queue.addLast(it) }
       }
     }
-    return false
+    return bestNode
   }
 
-  private fun findAcceptButtonRectAndTap(root: AccessibilityNodeInfo): Boolean {
+  private fun findFareTextBounds(root: AccessibilityNodeInfo): Rect? {
+    val fareRegex = Regex("""\$\s*[\d.,]{3,}""")
     val queue = ArrayDeque<AccessibilityNodeInfo>()
     queue.add(root)
     while (queue.isNotEmpty()) {
       val node = queue.removeFirst()
-      val label = (node.text?.toString() ?: "").lowercase()
-      if (label.contains("aceptar") || label.contains("tomar")) {
+      val text = node.text?.toString() ?: ""
+      if (fareRegex.containsMatchIn(text)) {
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        if (!rect.isEmpty) {
-          val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
-          val gesture =
-            GestureDescription.Builder()
-              .addStroke(GestureDescription.StrokeDescription(path, 0L, 18L))
-              .build()
-          return dispatchGesture(gesture, null, null)
-        }
+        if (!rect.isEmpty) return rect
       }
       for (i in 0 until node.childCount) {
         node.getChild(i)?.let { queue.addLast(it) }
       }
     }
-    return false
+    return null
+  }
+
+  private fun findEditableEditText(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    var firstEditable: AccessibilityNodeInfo? = null
+    val queue = ArrayDeque<AccessibilityNodeInfo>()
+    queue.add(root)
+    while (queue.isNotEmpty()) {
+      val node = queue.removeFirst()
+      val cls = node.className?.toString() ?: ""
+      if (node.isEditable || cls.contains("EditText")) {
+        if (node.isFocused) return node
+        if (firstEditable == null) firstEditable = node
+      }
+      for (i in 0 until node.childCount) {
+        node.getChild(i)?.let { queue.addLast(it) }
+      }
+    }
+    return firstEditable
+  }
+
+  private fun setTextOrPaste(editNode: AccessibilityNodeInfo, targetText: String): Boolean {
+    val setArgs =
+      Bundle().apply {
+        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetText)
+      }
+    val setOk = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)
+    if (setOk) return true
+
+    // Fallback: copiar al portapapeles, seleccionar todo y pegar en el EditText enfocado
+    return try {
+      val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      clipboard?.setPrimaryClip(ClipData.newPlainText("tarifa", targetText))
+      val existingLen = editNode.text?.length ?: 0
+      if (existingLen > 0) {
+        val selArgs =
+          Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+          }
+        editNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+      }
+      editNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun clickActionNodeByTextSync(root: AccessibilityNodeInfo, keywords: List<String>): Boolean {
+    val node = findActionNodeByKeywords(root, keywords, emptyList()) ?: return false
+    var target: AccessibilityNodeInfo? = node
+    while (target != null && !target.isClickable) {
+      target = target.parent
+    }
+    if (target != null && target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+      return true
+    }
+    val rect = Rect()
+    node.getBoundsInScreen(rect)
+    if (rect.isEmpty) return false
+    val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
+    val gesture =
+      GestureDescription.Builder()
+        .addStroke(GestureDescription.StrokeDescription(path, 0L, 20L))
+        .build()
+    return dispatchGesture(gesture, null, null)
   }
 
   private fun attachFloatingBubble() {
@@ -582,5 +957,52 @@ class InDriverAccessibilityService : AccessibilityService() {
 
   companion object {
     private const val TAG = "InDriverAccService"
+    private const val DETAIL_LOAD_DELAY_MS = 500L
+    private const val COUNTER_INPUT_DELAY_MS = 500L
+    private const val VERIFICATION_TIMEOUT_MS = 5500L
+
+    private val ACCEPT_BUTTON_KEYWORDS = listOf("aceptar", "tomar", "confirmar viaje", "confirmar")
+    private val EDIT_PRICE_KEYWORDS =
+      listOf(
+        "editar",
+        "edit",
+        "lapiz",
+        "lápiz",
+        "pencil",
+        "flecha",
+        "arrow",
+        "contraoferta",
+        "modificar",
+        "ajustar",
+        "increase",
+        "offer_edit",
+        "price_edit",
+      )
+    private val COUNTER_SUBMIT_KEYWORDS =
+      listOf("enviar oferta", "enviar contraoferta", "ofrecer", "confirmar", "enviar", "proponer")
+    private val EXCLUDED_ACTION_KEYWORDS =
+      listOf("cancelar", "rechazar", "omitir", "cerrar", "volver", "atrás", "atras")
+    private val ACCEPTED_STATE_KEYWORDS =
+      listOf(
+        "en camino",
+        "llegué",
+        "llegue",
+        "recoger",
+        "iniciar viaje",
+        "ir al punto",
+        "solicitud aceptada",
+        "viaje aceptado",
+        "cancelar viaje",
+        "contactar al pasajero",
+      )
+    private val COUNTER_SENT_KEYWORDS =
+      listOf(
+        "oferta enviada",
+        "contraoferta enviada",
+        "esperando respuesta",
+        "retirar oferta",
+        "tu oferta",
+        "propuesta enviada",
+      )
   }
 }
