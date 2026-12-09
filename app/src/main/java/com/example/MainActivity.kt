@@ -1,35 +1,22 @@
 package com.example
 
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,7 +28,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +65,7 @@ import com.example.ui.theme.RutaPilotTheme
 import com.example.voice.VoiceAnnouncer
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -105,91 +92,35 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     VoiceAnnouncer.init(applicationContext)
-
-    var firebaseInitError: String? = null
-    try {
-      val initialized = FirebaseApp.initializeApp(this)
-      if (initialized == null && FirebaseApp.getApps(this).isEmpty()) {
-        firebaseInitError =
-          "Falta configurar app/google-services.json para el proyecto ouro-indriver."
-      } else {
-        FirebaseFirestore.getInstance()
-      }
-    } catch (e: Exception) {
-      firebaseInitError = e.localizedMessage ?: "Error inicializando Firebase."
-    }
+    initOuroFirebase()
 
     setContent {
       var darkTheme by remember { mutableStateOf(true) }
       RutaPilotTheme(darkTheme = darkTheme) {
-        if (firebaseInitError != null) {
-          FirebaseConfigErrorScreen(errorMessage = firebaseInitError)
-        } else {
-          AppRoot(
-            darkTheme = darkTheme,
-            onToggleTheme = { darkTheme = it },
-          )
-        }
+        AppRoot(
+          darkTheme = darkTheme,
+          onToggleTheme = { darkTheme = it },
+        )
       }
     }
   }
-}
 
-@Composable
-fun FirebaseConfigErrorScreen(errorMessage: String) {
-  val context = LocalContext.current
-  Scaffold(
-    modifier = Modifier.fillMaxSize(),
-    containerColor = MaterialTheme.colorScheme.background,
-  ) { innerPadding ->
-    Box(
-      modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
-      contentAlignment = Alignment.Center,
-    ) {
-      Card(
-        modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-      ) {
-        Column(
-          modifier = Modifier.padding(20.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Warning,
-              contentDescription = "Error de configuración Firebase",
-              tint = MaterialTheme.colorScheme.error,
-            )
-            Text(
-              text = "Configuración Firebase pendiente",
-              style = MaterialTheme.typography.titleLarge,
-            )
-          }
-          Text(
-            text = errorMessage,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Button(
-            onClick = {
-              val url = context.getString(R.string.web_portal_url)
-              context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            },
-            modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize(),
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-              contentDescription = "Abrir portal web",
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.size(8.dp))
-            Text("Abrir portal web")
-          }
-        }
+  private fun initOuroFirebase() {
+    try {
+      if (FirebaseApp.getApps(this).isEmpty()) {
+        val options =
+          FirebaseOptions.Builder()
+            .setProjectId("ouro-indriver")
+            .setApplicationId("1:643395716295:web:8d314539a8d7f8fdd82ae2")
+            .setApiKey("AIzaSyBOt6su9_sQXCu-YCdFei77_zlJkSsbho4")
+            .setStorageBucket("ouro-indriver.firebasestorage.app")
+            .setGcmSenderId("643395716295")
+            .build()
+        FirebaseApp.initializeApp(this, options)
       }
+      FirebaseFirestore.getInstance()
+    } catch (_: Exception) {
+      // Avoid startup crash if FirebaseApp was already initialized concurrently.
     }
   }
 }
@@ -200,18 +131,7 @@ fun AppRoot(
   onToggleTheme: (Boolean) -> Unit,
   authOverride: FirebaseAuth? = null,
 ) {
-  val authResult = remember(authOverride) {
-    runCatching { authOverride ?: Firebase.auth }
-  }
-  val auth = authResult.getOrNull()
-  if (auth == null) {
-    FirebaseConfigErrorScreen(
-      errorMessage = authResult.exceptionOrNull()?.localizedMessage
-        ?: "No se pudo inicializar FirebaseAuth."
-    )
-    return
-  }
-
+  val auth = remember(authOverride) { authOverride ?: Firebase.auth }
   val currentUser by
     auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
   val user = currentUser
