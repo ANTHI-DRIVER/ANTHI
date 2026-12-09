@@ -1,0 +1,6 @@
+{
+  "name": "RutaPilot",
+  "description": "Asistente de escaneo, cálculo en metros, contraoferta automática, zonas bloqueadas y avisos por voz para conductores.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

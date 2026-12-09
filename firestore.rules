@@ -1,0 +1,260 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email_verified == true && request.auth.token.email == 'appcasanare2027@gmail.com')
+      );
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+             (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 80)) &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+             (!('plate' in data) || (data.plate is string && data.plate.size() <= 16)) &&
+             data.activated is bool &&
+             (!('activationCode' in data) || (data.activationCode is string && data.activationCode.size() <= 32)) &&
+             (!('boundDeviceId' in data) || (data.boundDeviceId is string && data.boundDeviceId.size() <= 128)) &&
+             data.vehicleType in ['CARRO', 'MOTO'] &&
+             data.maxPickupMeters is int && data.maxPickupMeters >= 100 && data.maxPickupMeters <= 50000 &&
+             data.maxTripMeters is int && data.maxTripMeters >= 500 && data.maxTripMeters <= 200000 &&
+             data.minPricePerKm is int && data.minPricePerKm >= 100 && data.minPricePerKm <= 100000 &&
+             data.minFare is int && data.minFare >= 500 && data.minFare <= 2000000 &&
+             data.minPassengerRating is number && data.minPassengerRating >= 1.0 && data.minPassengerRating <= 5.0 &&
+             data.minPassengerTrips is int && data.minPassengerTrips >= 0 && data.minPassengerTrips <= 50000 &&
+             data.excludeStops is bool &&
+             data.excludeNotes is bool &&
+             data.passengersOnly is bool &&
+             data.voiceEnabled is bool &&
+             data.airportHighValueThreshold is int && data.airportHighValueThreshold >= 0 && data.airportHighValueThreshold <= 5000000 &&
+             data.airportMinFare is int && data.airportMinFare >= 0 && data.airportMinFare <= 5000000 &&
+             data.airportAutoAccept is bool &&
+             data.cooldownNoDisponibleMs is int && data.cooldownNoDisponibleMs >= 1000 && data.cooldownNoDisponibleMs <= 120000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidActivationCode(data) {
+      return data.code is string && data.code.size() >= 4 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$') &&
+             data.status in ['ACTIVE', 'REDEEMED', 'REVOKED'] &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             (!('assignedEmail' in data) || (data.assignedEmail is string && data.assignedEmail.size() <= 200)) &&
+             (!('redeemedByUid' in data) || (data.redeemedByUid is string && data.redeemedByUid.size() <= 128)) &&
+             (!('redeemedDeviceId' in data) || (data.redeemedDeviceId is string && data.redeemedDeviceId.size() <= 128)) &&
+             (!('redeemedAt' in data) || (data.redeemedAt is timestamp && data.redeemedAt <= request.time)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 120)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBlockedZone(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.keywords is list && data.keywords.size() <= 10 &&
+             (data.keywords.size() == 0 || (data.keywords[0] is string && data.keywords[0].size() <= 60)) &&
+             (!('latitude' in data) || (data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0)) &&
+             (!('longitude' in data) || (data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0)) &&
+             data.radiusMeters is int && data.radiusMeters >= 100 && data.radiusMeters <= 50000 &&
+             data.enabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidScanEvent(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.action in ['ACEPTADO', 'CONTRAOFERTA', 'RECHAZADO', 'ZONA_BLOQUEADA', 'AEROPUERTO', 'NO_DISPONIBLE', 'REANUDADO'] &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240 &&
+             data.pickupMeters is int && data.pickupMeters >= 0 && data.pickupMeters <= 500000 &&
+             data.tripMeters is int && data.tripMeters >= 0 && data.tripMeters <= 500000 &&
+             data.totalMeters is int && data.totalMeters >= 0 && data.totalMeters <= 1000000 &&
+             data.fare is int && data.fare >= 0 && data.fare <= 50000000 &&
+             data.counterFare is int && data.counterFare >= 0 && data.counterFare <= 50000000 &&
+             data.pricePerKm is int && data.pricePerKm >= 0 && data.pricePerKm <= 5000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && request.auth.uid == adminUid;
+      allow list, create, update, delete: if isAdmin();
+    }
+
+    match /activation_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(code) &&
+                       isAdmin() &&
+                       incoming().code == code &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['code', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['code', 'status', 'createdByUid', 'assignedEmail', 'note', 'createdAt', 'updatedAt']) &&
+                       isValidActivationCode(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(code) &&
+                       isValidActivationCode(incoming()) &&
+                       incoming().code == existing().code &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedEmail', 'note', 'redeemedByUid', 'redeemedDeviceId', 'redeemedAt', 'updatedAt'])) ||
+                         (
+                           existing().status == 'ACTIVE' &&
+                           incoming().status == 'REDEEMED' &&
+                           incoming().redeemedByUid == request.auth.uid &&
+                           incoming().redeemedDeviceId is string &&
+                           incoming().redeemedDeviceId.size() >= 4 &&
+                           incoming().redeemedAt is timestamp &&
+                           incoming().redeemedAt <= request.time &&
+                           (!('assignedEmail' in existing()) || existing().assignedEmail == '' || (request.auth.token.email_verified == true && existing().assignedEmail == request.auth.token.email)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedByUid', 'redeemedDeviceId', 'redeemedAt', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(code);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       (incoming().activated == false || isAdmin()) &&
+                       incoming().keys().hasAll([
+                         'userId', 'activated', 'vehicleType', 'maxPickupMeters', 'maxTripMeters',
+                         'minPricePerKm', 'minFare', 'minPassengerRating', 'minPassengerTrips',
+                         'excludeStops', 'excludeNotes', 'passengersOnly', 'voiceEnabled',
+                         'airportHighValueThreshold', 'airportMinFare', 'airportAutoAccept',
+                         'cooldownNoDisponibleMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'email', 'displayName', 'driverName', 'phone', 'plate',
+                         'activated', 'activationCode', 'boundDeviceId',
+                         'vehicleType', 'maxPickupMeters', 'maxTripMeters', 'minPricePerKm', 'minFare',
+                         'minPassengerRating', 'minPassengerTrips', 'excludeStops', 'excludeNotes',
+                         'passengersOnly', 'voiceEnabled', 'airportHighValueThreshold', 'airportMinFare',
+                         'airportAutoAccept', 'cooldownNoDisponibleMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.auth.uid == userId &&
+                           (
+                             (
+                               incoming().activated == existing().activated &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'email', 'displayName', 'driverName', 'phone', 'plate',
+                                 'vehicleType', 'maxPickupMeters', 'maxTripMeters',
+                                 'minPricePerKm', 'minFare', 'minPassengerRating', 'minPassengerTrips',
+                                 'excludeStops', 'excludeNotes', 'passengersOnly', 'voiceEnabled',
+                                 'airportHighValueThreshold', 'airportMinFare', 'airportAutoAccept',
+                                 'cooldownNoDisponibleMs', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               incoming().activated == true &&
+                               incoming().activationCode is string &&
+                               incoming().activationCode.size() >= 4 &&
+                               incoming().boundDeviceId is string &&
+                               incoming().boundDeviceId.size() >= 4 &&
+                               existsAfter(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)) &&
+                               getAfter(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)).data.status == 'REDEEMED' &&
+                               getAfter(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)).data.redeemedByUid == request.auth.uid &&
+                               getAfter(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)).data.redeemedDeviceId == incoming().boundDeviceId &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'activated', 'activationCode', 'boundDeviceId',
+                                 'driverName', 'phone', 'plate', 'updatedAt'
+                               ])
+                             )
+                           )
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      match /blocked_zones/{zoneId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(zoneId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(zoneId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'name', 'keywords', 'radiusMeters', 'enabled', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'keywords', 'latitude', 'longitude', 'radiusMeters', 'enabled', 'createdAt', 'updatedAt']) &&
+                         isValidBlockedZone(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(zoneId) &&
+                         request.auth.uid == userId &&
+                         isValidBlockedZone(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'keywords', 'latitude', 'longitude', 'radiusMeters', 'enabled', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(zoneId) && request.auth.uid == userId;
+      }
+
+      match /scan_events/{eventId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(eventId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(eventId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'action', 'summary', 'pickupMeters', 'tripMeters',
+                           'totalMeters', 'fare', 'counterFare', 'pricePerKm', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'action', 'summary', 'pickupMeters', 'tripMeters',
+                           'totalMeters', 'fare', 'counterFare', 'pricePerKm', 'createdAt'
+                         ]) &&
+                         isValidScanEvent(incoming());
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(eventId) && request.auth.uid == userId;
+      }
+    }
+  }
+}

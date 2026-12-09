@@ -1,0 +1,115 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Driver account profile, device activation binding, and scanner filter configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the driver." },
+        "email": { "type": "string", "description": "Authenticated email address." },
+        "displayName": { "type": "string", "description": "Display name." },
+        "driverName": { "type": "string", "description": "Driver full name linked to activation." },
+        "phone": { "type": "string", "description": "Driver mobile phone number." },
+        "plate": { "type": "string", "description": "Vehicle license plate." },
+        "activated": { "type": "boolean", "description": "Whether the account/device is unlocked with a valid admin code." },
+        "activationCode": { "type": "string", "description": "Admin code used to unlock this device." },
+        "boundDeviceId": { "type": "string", "description": "Device identifier bound to the activation code." },
+        "vehicleType": { "type": "string", "enum": ["CARRO", "MOTO"] },
+        "maxPickupMeters": { "type": "integer", "description": "Max pickup distance in meters (default 1500)." },
+        "maxTripMeters": { "type": "integer", "description": "Max trip distance in meters (default 20000)." },
+        "minPricePerKm": { "type": "integer", "description": "Minimum price per km (default 2500)." },
+        "minFare": { "type": "integer", "description": "Minimum total fare (default 10000)." },
+        "minPassengerRating": { "type": "number", "description": "Minimum passenger rating (default 4.0)." },
+        "minPassengerTrips": { "type": "integer", "description": "Minimum passenger completed trips (default 10)." },
+        "excludeStops": { "type": "boolean", "description": "Exclude rides with multiple stops." },
+        "excludeNotes": { "type": "boolean", "description": "Exclude rides with passenger notes/description." },
+        "passengersOnly": { "type": "boolean", "description": "Accept only passenger transport, excluding packages/deliveries." },
+        "voiceEnabled": { "type": "boolean", "description": "Enable Spanish TTS voice announcements." },
+        "airportHighValueThreshold": { "type": "integer", "description": "High-value / airport fare threshold (default 120000)." },
+        "airportMinFare": { "type": "integer", "description": "Minimum special fare for airport rides (default 120000)." },
+        "airportAutoAccept": { "type": "boolean", "description": "Auto-accept matching airport/high-value rides." },
+        "cooldownNoDisponibleMs": { "type": "integer", "description": "Lockout duration after NO DISPONIBLE in ms (default 30000)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId", "activated", "vehicleType", "maxPickupMeters", "maxTripMeters",
+        "minPricePerKm", "minFare", "minPassengerRating", "minPassengerTrips",
+        "excludeStops", "excludeNotes", "passengersOnly", "voiceEnabled",
+        "airportHighValueThreshold", "airportMinFare", "airportAutoAccept",
+        "cooldownNoDisponibleMs", "createdAt", "updatedAt"
+      ]
+    },
+    "ActivationCode": {
+      "title": "ActivationCode",
+      "description": "Administrator-issued activation code validated and bound to a driver account and device.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "description": "Unique uppercase code." },
+        "status": { "type": "string", "enum": ["ACTIVE", "REDEEMED", "REVOKED"] },
+        "createdByUid": { "type": "string", "description": "Admin UID who generated the code." },
+        "assignedEmail": { "type": "string", "description": "Optional restricted driver email." },
+        "redeemedByUid": { "type": "string", "description": "Driver UID who redeemed the code." },
+        "redeemedDeviceId": { "type": "string", "description": "Device ID bound when redeemed." },
+        "redeemedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when redeemed." },
+        "note": { "type": "string", "description": "Optional admin label." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["code", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "BlockedZone": {
+      "title": "BlockedZone",
+      "description": "Blocked neighborhood/zone with keyword matching and optional GPS geofence.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "keywords": { "type": "array" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "radiusMeters": { "type": "integer" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "keywords", "radiusMeters", "enabled", "createdAt", "updatedAt"]
+    },
+    "ScanEvent": {
+      "title": "ScanEvent",
+      "description": "Hands-free scanner telemetry event log.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "action": { "type": "string", "enum": ["ACEPTADO", "CONTRAOFERTA", "RECHAZADO", "ZONA_BLOQUEADA", "AEROPUERTO", "NO_DISPONIBLE", "REANUDADO"] },
+        "summary": { "type": "string" },
+        "pickupMeters": { "type": "integer" },
+        "tripMeters": { "type": "integer" },
+        "totalMeters": { "type": "integer" },
+        "fare": { "type": "integer" },
+        "counterFare": { "type": "integer" },
+        "pricePerKm": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "action", "summary", "pickupMeters", "tripMeters", "totalMeters", "fare", "counterFare", "pricePerKm", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Driver account profile, activation state, and scanner parameters."
+    },
+    "/activation_codes/{code}": {
+      "schema": { "$ref": "#/entities/ActivationCode" },
+      "description": "Admin-generated activation codes bound to device and account."
+    },
+    "/users/{userId}/blocked_zones/{zoneId}": {
+      "schema": { "$ref": "#/entities/BlockedZone" },
+      "description": "Per-driver blocked zones and GPS/keyword alerts."
+    },
+    "/users/{userId}/scan_events/{eventId}": {
+      "schema": { "$ref": "#/entities/ScanEvent" },
+      "description": "Per-driver hands-free scan and counteroffer event log."
+    }
+  }
+}
