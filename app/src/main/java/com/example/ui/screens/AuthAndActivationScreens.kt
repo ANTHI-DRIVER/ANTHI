@@ -1,10 +1,8 @@
 package com.example.ui.screens
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -47,7 +45,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,153 +63,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.credentials.ClearCredentialStateRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.OuroFirebase
 import com.example.R
 import com.example.data.ActivationCode
-import com.example.data.awaitTask
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.example.data.LocalSessionStore
+import com.example.data.RutaPilotRepository
 import com.google.firebase.Firebase
-import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-@Suppress("DiscouragedApi")
-private fun resolveWebClientId(context: Context): String {
-  val resId =
-    context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-  if (resId == 0) return ""
-  return try {
-    context.getString(resId)
-  } catch (_: Exception) {
-    ""
-  }
-}
-
-fun attemptAutoSignIn(
-  context: Context,
-  credentialManager: CredentialManager,
-  onAuthSuccess: () -> Unit,
-  onUnauthenticated: () -> Unit,
-  scope: CoroutineScope,
-) {
-  if (Firebase.auth.currentUser != null) {
-    onAuthSuccess()
-    return
-  }
-  val clientId = resolveWebClientId(context)
-  if (clientId.isBlank()) {
-    onUnauthenticated()
-    return
-  }
-  val googleIdOption =
-    GetGoogleIdOption.Builder()
-      .setFilterByAuthorizedAccounts(true)
-      .setServerClientId(clientId)
-      .setAutoSelectEnabled(true)
-      .build()
-  val request = GetCredentialRequest.Builder().addCredentialOption(googleIdOption).build()
-  scope.launch {
-    try {
-      val cred = credentialManager.getCredential(context, request).credential
-      if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-        val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-        Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).awaitTask()
-        onAuthSuccess()
-      } else {
-        onUnauthenticated()
-      }
-    } catch (_: Exception) {
-      onUnauthenticated()
-    }
-  }
-}
-
-fun onGoogleSignInClicked(
-  context: Context,
-  credentialManager: CredentialManager,
-  onAuthSuccess: () -> Unit,
-  onAuthError: (String) -> Unit,
-  scope: CoroutineScope,
-  onAuthCancelled: () -> Unit = {},
-) {
-  val clientId = resolveWebClientId(context)
-  if (clientId.isBlank()) {
-    onAuthError("Configura google-services.json o usa el portal web para acceso con Google")
-    return
-  }
-  val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-  val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
-  scope.launch {
-    try {
-      val activity = context as? Activity
-      if (activity == null) {
-        onAuthError("Contexto de actividad no disponible")
-        return@launch
-      }
-      val cred = credentialManager.getCredential(activity, request).credential
-      if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-        val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-        Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).awaitTask()
-        onAuthSuccess()
-      } else {
-        onAuthError("Tipo de credencial inesperado")
-      }
-    } catch (e: GetCredentialCancellationException) {
-      Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
-      onAuthCancelled()
-    } catch (e: Exception) {
-      Log.e("Auth", "Google Sign-In failed", e)
-      onAuthError(e.localizedMessage ?: "No se pudo iniciar sesión con Google")
-    }
-  }
-}
 
 fun signOutUser(
-  credentialManager: CredentialManager,
-  scope: CoroutineScope,
+  context: Context,
   onComplete: () -> Unit = {},
 ) {
-  scope.launch {
-    withContext(NonCancellable) {
-      try {
-        credentialManager.clearCredentialState(ClearCredentialStateRequest())
-      } catch (e: Exception) {
-        Log.w("Auth", "Failed to clear credential state: ${e.message}")
-      } finally {
-        Firebase.auth.signOut()
-        onComplete()
-      }
-    }
-  }
+  LocalSessionStore.clearActivation(context)
+  runCatching { Firebase.auth.signOut() }
+  onComplete()
 }
 
 @Composable
 fun AuthScreen(onAuthSuccess: () -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val credentialManager = remember(context) { CredentialManager.create(context) }
+  var codeInput by remember { mutableStateOf("") }
   var isLoading by remember { mutableStateOf(false) }
   var errorMsg by remember { mutableStateOf<String?>(null) }
-
-  LaunchedEffect(Unit) {
-    attemptAutoSignIn(
-      context = context,
-      credentialManager = credentialManager,
-      onAuthSuccess = onAuthSuccess,
-      onUnauthenticated = {},
-      scope = scope,
-    )
-  }
 
   Scaffold(
     modifier = Modifier.fillMaxSize(),
@@ -278,19 +153,34 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
             ) {
               Icon(
                 imageVector = Icons.Filled.VerifiedUser,
-                contentDescription = "Acceso conectado al flujo web",
+                contentDescription = "Acceso con código de activación",
                 tint = MaterialTheme.colorScheme.primary,
               )
               Text(
-                text = "Inicio de sesión conectado",
+                text = "Acceso con Código de Activación",
                 style = MaterialTheme.typography.titleLarge,
               )
             }
             Text(
               text =
-                "Ingresa con la misma cuenta web utilizada para habilitar la descarga del APK y vincula tu código de administrador.",
+                "Ingresa el código generado en el Panel Ouro para validar tu licencia en Firebase y abrir el radar.",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedTextField(
+              value = codeInput,
+              onValueChange = { raw ->
+                codeInput = raw.replace(Regex("\\s+"), "").uppercase().take(32)
+                errorMsg = null
+              },
+              label = { Text("Código de activación (ej. RP-XXXX-XXXX)") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+              leadingIcon = {
+                Icon(Icons.Filled.Key, contentDescription = "Código de activación")
+              },
+              modifier = Modifier.fillMaxWidth().testTag("activation_code_input"),
             )
 
             if (errorMsg != null) {
@@ -303,26 +193,28 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
 
             Button(
               onClick = {
+                val cleaned = codeInput.replace(Regex("\\s+"), "").uppercase()
+                if (cleaned.isEmpty()) {
+                  errorMsg = "Escribe el código de activación generado en el Panel Ouro."
+                  return@Button
+                }
                 isLoading = true
                 errorMsg = null
-                onGoogleSignInClicked(
-                  context = context,
-                  credentialManager = credentialManager,
-                  onAuthSuccess = {
-                    isLoading = false
-                    onAuthSuccess()
-                  },
-                  onAuthError = { msg ->
-                    isLoading = false
-                    errorMsg = msg
-                  },
-                  scope = scope,
-                  onAuthCancelled = { isLoading = false },
-                )
+                scope.launch {
+                  OuroFirebase.ensureInitialized(context)
+                  val res = RutaPilotRepository(context).activateDirectWithCode(cleaned)
+                  isLoading = false
+                  res.fold(
+                    onSuccess = { onAuthSuccess() },
+                    onFailure = { err ->
+                      errorMsg = err.message ?: "No se pudo validar el código de activación."
+                    },
+                  )
+                }
               },
               enabled = !isLoading,
               modifier =
-                Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("google_signin_button"),
+                Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("activate_code_button"),
               colors =
                 ButtonDefaults.buttonColors(
                   containerColor = MaterialTheme.colorScheme.primary,
@@ -336,7 +228,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                   strokeWidth = 2.dp,
                 )
               } else {
-                Text("Continuar con Google (Login Web)")
+                Text("Activar Código", fontWeight = FontWeight.Bold)
               }
             }
 
@@ -354,7 +246,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                 modifier = Modifier.size(18.dp),
               )
               Spacer(Modifier.size(8.dp))
-              Text("Abrir portal web de descarga")
+              Text("Abrir portal web")
             }
           }
         }

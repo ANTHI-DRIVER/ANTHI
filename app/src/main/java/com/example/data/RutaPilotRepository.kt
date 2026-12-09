@@ -3,7 +3,6 @@ package com.example.data
 import android.annotation.SuppressLint
 import android.content.Context
 import android.provider.Settings
-import com.example.R
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -50,16 +49,111 @@ object DeviceIdentifier {
 class RutaPilotRepository(
   private val db: FirebaseFirestore,
   private val auth: FirebaseAuth = Firebase.auth,
+  private val appContext: Context? = null,
+  private val deviceId: String = "",
 ) {
-  constructor(context: Context) : this(FirebaseFirestore.getInstance())
+  constructor(context: Context) :
+    this(
+      db = FirebaseFirestore.getInstance(),
+      appContext = context.applicationContext,
+      deviceId = DeviceIdentifier.getBoundDeviceId(context),
+    )
+
+  private fun isLocalActivatedSession(): Boolean =
+    auth.currentUser == null && appContext != null && LocalSessionStore.isActivated(appContext)
 
   private fun requireUserId(): String =
     auth.currentUser?.uid
-      ?: throw IllegalStateException("Debes iniciar sesión con Google antes de continuar.")
+      ?: if (isLocalActivatedSession()) "local_${deviceId.ifBlank { "device" }}"
+      else throw IllegalStateException("Debes activar la aplicación con un código válido.")
 
   fun isBootstrappedAdmin(): Boolean {
     val user = auth.currentUser ?: return false
     return user.isEmailVerified && user.email == BOOTSTRAPPED_ADMIN_EMAIL
+  }
+
+  suspend fun activateDirectWithCode(rawCode: String): Result<Unit> {
+    val ctx =
+      appContext ?: return Result.failure(IllegalStateException("Contexto de aplicación no disponible."))
+    val normalizedCode = rawCode.replace(Regex("\\s+"), "").uppercase()
+    if (!normalizedCode.matches(Regex("^[A-Z0-9_\\-]{4,32}$"))) {
+      return Result.failure(
+        IllegalArgumentException("Ingresa un código de activación válido (mínimo 4 caracteres).")
+      )
+    }
+    val boundId = deviceId.ifBlank { DeviceIdentifier.getBoundDeviceId(ctx) }
+    val codePath = "activation_codes/$normalizedCode"
+    return try {
+      val codeRef = db.collection("activation_codes").document(normalizedCode)
+      val codeSnap = codeRef.get().awaitTask()
+      if (!codeSnap.exists()) {
+        return Result.failure(
+          IllegalStateException("El código $normalizedCode no existe en Firebase.")
+        )
+      }
+      val status = codeSnap.getString("status")?.trim()?.uppercase() ?: ""
+      val assignedEmail = codeSnap.getString("assignedEmail")?.trim() ?: ""
+      val note = codeSnap.getString("note")?.trim() ?: ""
+      val redeemedDeviceId = codeSnap.getString("redeemedDeviceId")?.trim() ?: ""
+
+      when {
+        status == "REVOKED" ->
+          return Result.failure(
+            IllegalStateException("El código $normalizedCode fue revocado por el administrador.")
+          )
+        status == "REDEEMED" && redeemedDeviceId.isNotBlank() && redeemedDeviceId != boundId ->
+          return Result.failure(
+            IllegalStateException("El código $normalizedCode ya fue utilizado en otro dispositivo.")
+          )
+        status != "ACTIVE" && !(status == "REDEEMED" && redeemedDeviceId == boundId) ->
+          return Result.failure(
+            IllegalStateException(
+              "El código $normalizedCode está inactivo (estado: ${status.ifBlank { "DESCONOCIDO" }})."
+            )
+          )
+      }
+
+      if (status == "ACTIVE") {
+        runCatching {
+          codeRef
+            .update(
+              mapOf(
+                "status" to "REDEEMED",
+                "redeemedDeviceId" to boundId,
+                "redeemedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            )
+            .awaitTask()
+        }
+      }
+
+      LocalSessionStore.markActivated(
+        context = ctx,
+        code = normalizedCode,
+        deviceId = boundId,
+        assignedEmail = assignedEmail,
+        note = note,
+      )
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: FirebaseFirestoreException) {
+      handleFirestoreError(e, OperationType.GET, codePath)
+      val readable =
+        when (e.code) {
+          FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+            "Permiso denegado en Firestore al consultar activation_codes. Verifica las reglas de lectura en ouro-indriver."
+          FirebaseFirestoreException.Code.UNAVAILABLE,
+          FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+            "No se pudo conectar con Firestore (ouro-indriver). Verifica tu conexión a internet."
+          else -> e.localizedMessage ?: "Error consultando Firestore (${e.code})."
+        }
+      Result.failure(IllegalStateException(readable, e))
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.GET, codePath)
+      Result.failure(IllegalStateException(e.localizedMessage ?: "No se pudo validar el código.", e))
+    }
   }
 
   suspend fun checkAdminStatus(): Boolean {
@@ -76,6 +170,7 @@ class RutaPilotRepository(
   }
 
   suspend fun ensureUserProfile(): Result<Unit> {
+    if (isLocalActivatedSession()) return Result.success(Unit)
     val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No autenticado"))
     val path = "users/$uid"
     return try {
@@ -119,6 +214,12 @@ class RutaPilotRepository(
   }
 
   fun observeUserProfile(): Flow<UserProfile?> = flow {
+    if (isLocalActivatedSession()) {
+      val ctx = appContext!!
+      val boundId = deviceId.ifBlank { DeviceIdentifier.getBoundDeviceId(ctx) }
+      emitAll(LocalSessionStore.observeLocalProfile(ctx, boundId))
+      return@flow
+    }
     val uid = requireUserId()
     val path = "users/$uid"
     emitAll(
@@ -250,6 +351,10 @@ class RutaPilotRepository(
   }
 
   suspend fun updateSettings(profile: UserProfile): Result<Unit> {
+    if (isLocalActivatedSession()) {
+      LocalSessionStore.saveLocalProfile(appContext!!, profile)
+      return Result.success(Unit)
+    }
     val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No autenticado"))
     val path = "users/$uid"
     return try {
@@ -286,6 +391,10 @@ class RutaPilotRepository(
   }
 
   fun observeBlockedZones(): Flow<List<BlockedZone>> = flow {
+    if (isLocalActivatedSession()) {
+      emitAll(LocalSessionStore.observeBlockedZones(appContext!!))
+      return@flow
+    }
     val uid = requireUserId()
     val path = "users/$uid/blocked_zones"
     emitAll(
@@ -320,10 +429,27 @@ class RutaPilotRepository(
     longitude: Double?,
     radiusMeters: Long,
   ): Result<Unit> {
-    val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No autenticado"))
     val cleanName = name.trim().take(80)
     if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("Nombre requerido"))
     val cleanKeywords = keywords.map { it.trim().take(60) }.filter { it.isNotEmpty() }.take(10)
+    if (isLocalActivatedSession()) {
+      val ctx = appContext!!
+      val current = LocalSessionStore.getBlockedZones(ctx)
+      val zone =
+        BlockedZone(
+          id = "zone_${System.currentTimeMillis()}",
+          userId = requireUserId(),
+          name = cleanName,
+          keywords = cleanKeywords,
+          latitude = latitude?.coerceIn(-90.0, 90.0),
+          longitude = longitude?.coerceIn(-180.0, 180.0),
+          radiusMeters = radiusMeters.coerceIn(100L, 50000L),
+          enabled = true,
+        )
+      LocalSessionStore.saveBlockedZones(ctx, current + zone)
+      return Result.success(Unit)
+    }
+    val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No autenticado"))
     val docRef = db.collection("users").document(uid).collection("blocked_zones").document()
     return try {
       val payload =
@@ -349,6 +475,15 @@ class RutaPilotRepository(
   }
 
   suspend fun toggleBlockedZone(zoneId: String, enabled: Boolean): Result<Unit> {
+    if (isLocalActivatedSession()) {
+      val ctx = appContext!!
+      val updated =
+        LocalSessionStore.getBlockedZones(ctx).map {
+          if (it.id == zoneId) it.copy(enabled = enabled) else it
+        }
+      LocalSessionStore.saveBlockedZones(ctx, updated)
+      return Result.success(Unit)
+    }
     val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No autenticado"))
     val path = "users/$uid/blocked_zones/$zoneId"
     return try {
@@ -368,6 +503,12 @@ class RutaPilotRepository(
   }
 
   suspend fun deleteBlockedZone(zoneId: String): Result<Unit> {
+    if (isLocalActivatedSession()) {
+      val ctx = appContext!!
+      val updated = LocalSessionStore.getBlockedZones(ctx).filterNot { it.id == zoneId }
+      LocalSessionStore.saveBlockedZones(ctx, updated)
+      return Result.success(Unit)
+    }
     val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No autenticado"))
     val path = "users/$uid/blocked_zones/$zoneId"
     return try {
@@ -387,6 +528,10 @@ class RutaPilotRepository(
   }
 
   fun observeScanEvents(): Flow<List<ScanEvent>> = flow {
+    if (isLocalActivatedSession()) {
+      emitAll(LocalSessionStore.observeScanEvents(appContext!!))
+      return@flow
+    }
     val uid = requireUserId()
     val path = "users/$uid/scan_events"
     emitAll(
@@ -424,6 +569,25 @@ class RutaPilotRepository(
     counterFare: Int,
     pricePerKm: Int,
   ): Result<Unit> {
+    if (isLocalActivatedSession()) {
+      val ctx = appContext!!
+      LocalSessionStore.addScanEvent(
+        ctx,
+        ScanEvent(
+          id = "evt_${System.currentTimeMillis()}",
+          userId = requireUserId(),
+          action = action.name,
+          summary = summary.trim().take(240).ifEmpty { action.label },
+          pickupMeters = pickupMeters.coerceIn(0, 500000).toLong(),
+          tripMeters = tripMeters.coerceIn(0, 500000).toLong(),
+          totalMeters = totalMeters.coerceIn(0, 1000000).toLong(),
+          fare = fare.coerceIn(0, 50000000).toLong(),
+          counterFare = counterFare.coerceIn(0, 50000000).toLong(),
+          pricePerKm = pricePerKm.coerceIn(0, 5000000).toLong(),
+        ),
+      )
+      return Result.success(Unit)
+    }
     val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No autenticado"))
     val docRef = db.collection("users").document(uid).collection("scan_events").document()
     return try {

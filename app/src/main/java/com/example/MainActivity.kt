@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -35,7 +36,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,12 +43,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.DeviceIdentifier
+import com.example.data.LocalSessionStore
 import com.example.data.RutaPilotRepository
 import com.example.data.UserProfile
 import com.example.location.ZoneProximityMonitor
@@ -87,12 +87,34 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
   awaitClose { removeAuthStateListener(listener) }
 }
 
+object OuroFirebase {
+  fun ensureInitialized(context: Context) {
+    val appCtx = context.applicationContext
+    try {
+      if (FirebaseApp.getApps(appCtx).isEmpty()) {
+        val options =
+          FirebaseOptions.Builder()
+            .setProjectId("ouro-indriver")
+            .setApplicationId("1:643395716295:web:8d314539a8d7f8fdd82ae2")
+            .setApiKey("AIzaSyBOt6su9_sQXCu-YCdFei77_zlJkSsbho4")
+            .setStorageBucket("ouro-indriver.firebasestorage.app")
+            .setGcmSenderId("643395716295")
+            .build()
+        FirebaseApp.initializeApp(appCtx, options)
+      }
+      FirebaseFirestore.getInstance()
+    } catch (_: Exception) {
+      // Avoid startup crash if FirebaseApp was already initialized concurrently.
+    }
+  }
+}
+
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     VoiceAnnouncer.init(applicationContext)
-    initOuroFirebase()
+    OuroFirebase.ensureInitialized(applicationContext)
 
     setContent {
       var darkTheme by remember { mutableStateOf(true) }
@@ -104,25 +126,6 @@ class MainActivity : ComponentActivity() {
       }
     }
   }
-
-  private fun initOuroFirebase() {
-    try {
-      if (FirebaseApp.getApps(this).isEmpty()) {
-        val options =
-          FirebaseOptions.Builder()
-            .setProjectId("ouro-indriver")
-            .setApplicationId("1:643395716295:web:8d314539a8d7f8fdd82ae2")
-            .setApiKey("AIzaSyBOt6su9_sQXCu-YCdFei77_zlJkSsbho4")
-            .setStorageBucket("ouro-indriver.firebasestorage.app")
-            .setGcmSenderId("643395716295")
-            .build()
-        FirebaseApp.initializeApp(this, options)
-      }
-      FirebaseFirestore.getInstance()
-    } catch (_: Exception) {
-      // Avoid startup crash if FirebaseApp was already initialized concurrently.
-    }
-  }
 }
 
 @Composable
@@ -131,19 +134,30 @@ fun AppRoot(
   onToggleTheme: (Boolean) -> Unit,
   authOverride: FirebaseAuth? = null,
 ) {
+  val context = LocalContext.current
   val auth = remember(authOverride) { authOverride ?: Firebase.auth }
   val currentUser by
     auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
-  val user = currentUser
+  val localActivated by
+    remember(context) { LocalSessionStore.observeActivated(context) }
+      .collectAsStateWithLifecycle(initialValue = LocalSessionStore.isActivated(context))
+  var manualUnlocked by remember { mutableStateOf(false) }
 
-  if (user == null) {
-    AuthScreen(onAuthSuccess = {})
+  val isUnlocked = localActivated || manualUnlocked || currentUser != null
+  if (!isUnlocked) {
+    AuthScreen(
+      onAuthSuccess = {
+        manualUnlocked = true
+      }
+    )
   } else {
-    key(user.uid) {
+    val sessionKey = currentUser?.uid ?: "local_code_session"
+    key(sessionKey) {
       AuthenticatedApp(
-        currentUser = user,
+        currentUser = currentUser,
         darkTheme = darkTheme,
         onToggleTheme = onToggleTheme,
+        onSessionCleared = { manualUnlocked = false },
       )
     }
   }
@@ -151,24 +165,30 @@ fun AppRoot(
 
 @Composable
 fun AuthenticatedApp(
-  currentUser: FirebaseUser,
+  currentUser: FirebaseUser?,
   darkTheme: Boolean,
   onToggleTheme: (Boolean) -> Unit,
+  onSessionCleared: () -> Unit = {},
 ) {
   val context = LocalContext.current
-  val scope = rememberCoroutineScope()
-  val credentialManager = remember(context) { CredentialManager.create(context) }
   val deviceId = remember(context) { DeviceIdentifier.getBoundDeviceId(context) }
+  val sessionUid = currentUser?.uid ?: "local_$deviceId"
 
   val vm: RutaPilotViewModel =
     viewModel(
-      key = currentUser.uid,
+      key = sessionUid,
       factory =
         viewModelFactory {
           initializer {
+            OuroFirebase.ensureInitialized(context)
             val db = FirebaseFirestore.getInstance()
-            val repo = RutaPilotRepository(db)
-            RutaPilotViewModel(repo, currentUser.uid, deviceId)
+            val repo =
+              RutaPilotRepository(
+                db = db,
+                appContext = context.applicationContext,
+                deviceId = deviceId,
+              )
+            RutaPilotViewModel(repo, sessionUid, deviceId)
           }
         },
     )
@@ -198,7 +218,9 @@ fun AuthenticatedApp(
   val onSignOut: () -> Unit = {
     locationMonitor.stop()
     vm.toggleScanner(false)
-    signOutUser(credentialManager, scope)
+    signOutUser(context) {
+      onSessionCleared()
+    }
   }
 
   when (val prof = profileState) {
@@ -210,8 +232,8 @@ fun AuthenticatedApp(
 
     is UiState.Error -> {
       ActivationGateScreen(
-        email = currentUser.email ?: "",
-        initialDriverName = currentUser.displayName ?: "",
+        email = currentUser?.email ?: "",
+        initialDriverName = currentUser?.displayName ?: "",
         initialPhone = "",
         initialPlate = "",
         deviceId = deviceId,
@@ -227,15 +249,16 @@ fun AuthenticatedApp(
     }
 
     is UiState.Success -> {
-      val profile = prof.data ?: UserProfile(userId = currentUser.uid, email = currentUser.email ?: "")
+      val profile =
+        prof.data ?: UserProfile(userId = sessionUid, email = currentUser?.email ?: "")
       val isDeviceBound =
         profile.activated &&
           (profile.boundDeviceId.isBlank() || profile.boundDeviceId == deviceId)
 
       if (!isDeviceBound) {
         ActivationGateScreen(
-          email = currentUser.email ?: "",
-          initialDriverName = profile.driverName.ifBlank { currentUser.displayName ?: "" },
+          email = currentUser?.email ?: "",
+          initialDriverName = profile.driverName.ifBlank { currentUser?.displayName ?: "" },
           initialPhone = profile.phone,
           initialPlate = profile.plate,
           deviceId = deviceId,

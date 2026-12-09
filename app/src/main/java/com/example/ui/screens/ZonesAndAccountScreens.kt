@@ -387,7 +387,7 @@ fun AccountAndAdminScreen(
             )
             Text("Cuenta y licencia activa", style = MaterialTheme.typography.titleLarge)
           }
-          Text("Correo: ${profile.email.ifBlank { "Usuario Google" }}")
+          Text("Correo: ${profile.email.ifBlank { "Activado por código" }}")
           Text(
             text = "Código vinculado: ${profile.activationCode.ifBlank { "Activo" }}",
             style = MaterialTheme.typography.labelSmall,
