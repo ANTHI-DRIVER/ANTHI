@@ -140,7 +140,7 @@
     <div id="userBadge" class="user-pill">Sesión activa</div>
     <p>Descarga el APK oficial y genera el código de administrador para vincular dispositivo, placa y celular.</p>
 
-    <a id="apkLink" href="https://github.com/anthi-driver/ANTHI/releases/latest/download/ouro-indriver.apk" download="ouro-indriver.apk" style="text-decoration:none;">
+    <a id="apkLink" href="./ouro-indriver.apk" download="ouro-indriver.apk" style="text-decoration:none;">
       <button type="button">⬇ Descargar APK Ouro</button>
     </a>
 
@@ -188,8 +188,6 @@
       measurementId: "G-GCRD9RBHQ7"
     };
 
-    const FALLBACK_APK_URL = "https://github.com/anthi-driver/ANTHI/releases/latest/download/ouro-indriver.apk";
-
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
     auth.languageCode = "es";
@@ -209,18 +207,6 @@
     const genCodeBtn = document.getElementById("genCodeBtn");
     const codeOut = document.getElementById("codeOut");
     const logoutBtn = document.getElementById("logoutBtn");
-    const apkLink = document.getElementById("apkLink");
-
-    function resolveApkUrl() {
-      const { hostname, pathname } = window.location;
-      if (hostname.endsWith(".github.io")) {
-        const owner = hostname.split(".")[0];
-        const repo = pathname.split("/").filter(Boolean)[0] || "ANTHI";
-        return `https://github.com/${owner}/${repo}/releases/latest/download/ouro-indriver.apk`;
-      }
-      return FALLBACK_APK_URL;
-    }
-    apkLink.href = resolveApkUrl();
 
     function setAuthError(msg) {
       errEl.textContent = msg || "";
@@ -346,6 +332,39 @@
       }
     });
 
+    function withTimeout(promise, ms = 12000) {
+      let timerId;
+      const timeoutPromise = new Promise((_, reject) => {
+        timerId = setTimeout(() => {
+          const err = new Error("TIMEOUT_FIRESTORE");
+          err.code = "deadline-exceeded";
+          reject(err);
+        }, ms);
+      });
+      return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timerId));
+    }
+
+    function mapFirestoreError(error) {
+      const code = error && error.code ? error.code : "";
+      switch (code) {
+        case "permission-denied":
+          return "Permiso denegado por las reglas de Firestore. Verifica que tu cuenta sea administradora o revisa las reglas de activation_codes.";
+        case "not-found":
+        case "failed-precondition":
+          return "La base de datos Firestore (default) no está creada o habilitada en el proyecto ouro-indriver.";
+        case "deadline-exceeded":
+          return "Tiempo agotado conectando con Firestore (default) en ouro-indriver. Verifica que Firestore Database exista en Firebase Console o desactiva bloqueadores de red.";
+        case "unavailable":
+          return "Firestore no responde en este momento. Verifica tu conexión o el estado de Firestore en ouro-indriver.";
+        case "unauthenticated":
+          return "Tu sesión expiró. Vuelve a iniciar sesión e intenta nuevamente.";
+        default:
+          return code
+            ? `Error Firestore (${code}): ${error.message || "No se pudo guardar el código."}`
+            : (error && error.message ? error.message : "Error generando código en Firestore.");
+      }
+    }
+
     genCodeBtn.addEventListener("click", async () => {
       const user = auth.currentUser;
       if (!user) {
@@ -377,15 +396,12 @@
         if (assignedEmail) {
           payload.assignedEmail = assignedEmail;
         }
-        await setDoc(doc(db, "activation_codes", code), payload);
+        await withTimeout(setDoc(doc(db, "activation_codes", code), payload), 12000);
         codeOut.textContent = code;
         codeOut.classList.remove("hidden");
-        setDashMessage("Código admin activo y listo para usar en el APK.", false);
+        setDashMessage("Código admin guardado en Firestore (default) y listo para el APK.", false);
       } catch (error) {
-        const msg = error && error.code === "permission-denied"
-          ? "Solo la cuenta administradora autorizada puede registrar códigos en Firestore."
-          : (error && error.message ? error.message : "Error generando código.");
-        setDashMessage(msg, true);
+        setDashMessage(mapFirestoreError(error), true);
       } finally {
         genCodeBtn.disabled = false;
       }
