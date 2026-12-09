@@ -179,21 +179,21 @@
     } from "https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js";
 
     const firebaseConfig = {
-      apiKey: "AIzaSyBCVFaHYi4EKdmNWT-ffbB8zDJSXrEULv0",
-      authDomain: "gen-lang-client-0565836876.firebaseapp.com",
-      projectId: "gen-lang-client-0565836876",
-      storageBucket: "gen-lang-client-0565836876.firebasestorage.app",
-      messagingSenderId: "787136845412",
-      appId: "1:787136845412:android:6f114b934d824df381f171"
+      apiKey: "AIzaSyBOt6su9_sQXCu-YCdFei77_zlJkSsbho4",
+      authDomain: "ouro-indriver.firebaseapp.com",
+      projectId: "ouro-indriver",
+      storageBucket: "ouro-indriver.firebasestorage.app",
+      messagingSenderId: "643395716295",
+      appId: "1:643395716295:web:8d314539a8d7f8fdd82ae2",
+      measurementId: "G-GCRD9RBHQ7"
     };
 
-    const FIRESTORE_DB_ID = "ai-studio-android-rutapilo-610bbe2d-38fc-45fa-a5be-ebbaf68f50c2";
     const FALLBACK_APK_URL = "https://github.com/anthi-driver/ANTHI/releases/latest/download/ouro-indriver.apk";
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
     auth.languageCode = "es";
-    const db = getFirestore(app, FIRESTORE_DB_ID);
+    const db = getFirestore(app);
     const googleProvider = new GoogleAuthProvider();
     googleProvider.setCustomParameters({ prompt: "select_account" });
 
