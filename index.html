@@ -5,69 +5,343 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ouro — Acceso y Descarga APK</title>
   <style>
-    :root { --bg:#0b0f17; --card:#131a26; --accent:#00e676; --text:#f1f5f9; --muted:#94a3b8; }
-    * { box-sizing:border-box; font-family:system-ui,sans-serif; }
-    body { margin:0; background:var(--bg); color:var(--text); display:grid; place-items:center; min-height:100vh; padding:16px; }
-    .card { width:100%; max-width:400px; background:var(--card); border:1px solid #1e293b; border-radius:16px; padding:24px; }
-    h1 { margin:0 0 6px; font-size:1.4rem; }
-    p { margin:0 0 18px; color:var(--muted); font-size:.9rem; }
-    input, button { width:100%; padding:12px; border-radius:10px; border:1px solid #334155; background:#0f172a; color:var(--text); margin-bottom:12px; font-size:.95rem; }
-    button { background:var(--accent); color:#052e16; font-weight:700; border:none; cursor:pointer; }
-    button.sec { background:#1e293b; color:var(--text); }
-    .hidden { display:none; }
-    .code-box { background:#090d14; padding:12px; border-radius:10px; font-family:monospace; font-size:1.1rem; text-align:center; letter-spacing:2px; color:var(--accent); margin-bottom:12px; border:1px dashed #334155; }
+    :root {
+      --bg: #0b0f17;
+      --card: #131a26;
+      --accent: #00e676;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --border: #1e293b;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 6px; font-size: 1.4rem; }
+    p { margin: 0 0 18px; color: var(--muted); font-size: 0.9rem; line-height: 1.4; }
+    input, button {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: var(--text);
+      margin-bottom: 12px;
+      font-size: 0.95rem;
+    }
+    button {
+      background: var(--accent);
+      color: #052e16;
+      font-weight: 700;
+      border: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      transition: opacity 0.15s ease;
+    }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    button.sec { background: #1e293b; color: var(--text); border: 1px solid #334155; }
+    button.google-btn { background: #ffffff; color: #0f172a; }
+    .divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 4px 0 14px;
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+    .divider::before, .divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+    .hidden { display: none; }
+    .status-msg {
+      display: block;
+      font-size: 0.85rem;
+      line-height: 1.35;
+      margin-top: 2px;
+      min-height: 18px;
+    }
+    .status-err { color: var(--danger); }
+    .status-ok { color: var(--accent); }
+    .code-box {
+      background: #090d14;
+      padding: 12px;
+      border-radius: 10px;
+      font-family: ui-monospace, monospace;
+      font-size: 1.1rem;
+      text-align: center;
+      letter-spacing: 2px;
+      color: var(--accent);
+      margin-bottom: 12px;
+      border: 1px dashed #334155;
+      word-break: break-all;
+    }
+    .user-pill {
+      display: inline-block;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.8rem;
+      color: var(--accent);
+      margin-bottom: 14px;
+    }
   </style>
 </head>
 <body>
   <div class="card" id="loginView">
     <h1>Ouro inDriver</h1>
-    <p>Inicia sesión para descargar el APK y gestionar activaciones.</p>
-    <input type="text" id="user" placeholder="Usuario o correo" required />
-    <input type="password" id="pass" placeholder="Contraseña" required />
-    <button onclick="login()">Ingresar</button>
-    <small id="err" style="color:#f87171"></small>
+    <p>Inicia sesión para habilitar la descarga del APK y gestionar códigos de activación.</p>
+
+    <button type="button" id="googleBtn" class="google-btn">
+      <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+      </svg>
+      <span>Continuar con Google</span>
+    </button>
+
+    <div class="divider">o con correo y contraseña</div>
+
+    <form id="emailForm" novalidate>
+      <input type="email" id="user" placeholder="Correo electrónico" autocomplete="email" required />
+      <input type="password" id="pass" placeholder="Contraseña" autocomplete="current-password" required />
+      <button type="submit" id="emailLoginBtn">Ingresar con correo</button>
+    </form>
+
+    <small id="err" class="status-msg status-err" role="alert"></small>
   </div>
 
   <div class="card hidden" id="dashView">
     <h1>Panel Ouro</h1>
-    <p>Descarga el APK oficial y genera el código de activación vinculado.</p>
-    <a id="apkLink" href="./releases/latest/download/app-debug.apk" download>
+    <div id="userBadge" class="user-pill">Sesión activa</div>
+    <p>Descarga el APK oficial y genera el código de administrador para vincular dispositivo, placa y celular.</p>
+
+    <a id="apkLink" href="./releases/latest/download/ouro-indriver.apk" download="ouro-indriver.apk" style="text-decoration:none;">
       <button type="button">⬇ Descargar APK Ouro</button>
     </a>
-    <hr style="border-color:#1e293b; margin:16px 0;">
+
+    <hr style="border-color: var(--border); margin: 16px 0;" />
+
+    <input type="email" id="assignEmail" placeholder="Correo del conductor (opcional)" />
     <input type="text" id="placa" placeholder="Placa (ej. ABC123)" />
     <input type="tel" id="cel" placeholder="Celular conductor" />
-    <button class="sec" onclick="genCode()">Generar Código Admin</button>
+    <button type="button" id="genCodeBtn" class="sec">Generar Código Admin</button>
+
     <div class="code-box hidden" id="codeOut"></div>
-    <button class="sec" onclick="logout()">Cerrar sesión</button>
+    <small id="dashStatus" class="status-msg"></small>
+
+    <button type="button" id="logoutBtn" class="sec" style="margin-top: 10px;">Cerrar sesión</button>
   </div>
 
-  <script>
-    const AUTH_KEY = 'ouro_session';
-    // Reemplaza por tu validación Firebase / backend existente si aplica
-    function login() {
-      const u = document.getElementById('user').value.trim();
-      const p = document.getElementById('pass').value.trim();
-      if (!u || !p) { document.getElementById('err').textContent = 'Completa usuario y contraseña.'; return; }
-      localStorage.setItem(AUTH_KEY, JSON.stringify({ u, ts: Date.now() }));
-      render();
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js";
+    import {
+      getAuth,
+      GoogleAuthProvider,
+      signInWithPopup,
+      signInWithEmailAndPassword,
+      onAuthStateChanged,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js";
+    import {
+      getFirestore,
+      doc,
+      setDoc,
+      serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBCVFaHYi4EKdmNWT-ffbB8zDJSXrEULv0",
+      authDomain: "gen-lang-client-0565836876.firebaseapp.com",
+      projectId: "gen-lang-client-0565836876",
+      storageBucket: "gen-lang-client-0565836876.firebasestorage.app",
+      messagingSenderId: "787136845412",
+      appId: "1:787136845412:android:6f114b934d824df381f171"
+    };
+
+    const FIRESTORE_DB_ID = "ai-studio-android-rutapilo-610bbe2d-38fc-45fa-a5be-ebbaf68f50c2";
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    auth.languageCode = "es";
+    const db = getFirestore(app, FIRESTORE_DB_ID);
+    const googleProvider = new GoogleAuthProvider();
+    googleProvider.setCustomParameters({ prompt: "select_account" });
+
+    const loginView = document.getElementById("loginView");
+    const dashView = document.getElementById("dashView");
+    const userBadge = document.getElementById("userBadge");
+    const errEl = document.getElementById("err");
+    const dashStatus = document.getElementById("dashStatus");
+    const googleBtn = document.getElementById("googleBtn");
+    const emailForm = document.getElementById("emailForm");
+    const emailLoginBtn = document.getElementById("emailLoginBtn");
+    const genCodeBtn = document.getElementById("genCodeBtn");
+    const codeOut = document.getElementById("codeOut");
+    const logoutBtn = document.getElementById("logoutBtn");
+
+    function setAuthError(msg) {
+      errEl.textContent = msg || "";
     }
-    function logout() { localStorage.removeItem(AUTH_KEY); render(); }
-    function genCode() {
-      const placa = document.getElementById('placa').value.trim().toUpperCase();
-      const cel = document.getElementById('cel').value.trim();
-      if (!placa || !cel) return alert('Ingresa placa y celular');
-      const raw = btoa(`${placa}:${cel.slice(-4)}:${Date.now().toString(36)}`).replace(/=/g,'').slice(0,10).toUpperCase();
-      const box = document.getElementById('codeOut');
-      box.textContent = `OURO-${raw}`;
-      box.classList.remove('hidden');
+
+    function setDashMessage(msg, isError = false) {
+      dashStatus.textContent = msg || "";
+      dashStatus.className = "status-msg " + (isError ? "status-err" : "status-ok");
     }
-    function render() {
-      const ok = !!localStorage.getItem(AUTH_KEY);
-      document.getElementById('loginView').classList.toggle('hidden', ok);
-      document.getElementById('dashView').classList.toggle('hidden', !ok);
+
+    function mapFirebaseError(error) {
+      const code = error && error.code ? error.code : "";
+      const host = window.location.hostname || "este dominio";
+      switch (code) {
+        case "auth/popup-closed-by-user":
+          return "Cerraste la ventana de Google antes de completar el inicio de sesión.";
+        case "auth/cancelled-popup-request":
+          return "Se canceló la solicitud anterior de ventana emergente. Intenta de nuevo.";
+        case "auth/popup-blocked":
+          return "Tu navegador bloqueó la ventana emergente de Google. Habilita los popups para este sitio.";
+        case "auth/unauthorized-domain":
+          return `El dominio "${host}" aún no está autorizado en Firebase Authentication (Dominios autorizados).`;
+        case "auth/invalid-credential":
+        case "auth/wrong-password":
+        case "auth/user-not-found":
+          return "Correo o contraseña incorrectos.";
+        case "auth/invalid-email":
+          return "Ingresa un correo electrónico válido.";
+        case "auth/operation-not-allowed":
+          return "El proveedor de acceso seleccionado no está habilitado en Firebase Authentication.";
+        case "auth/network-request-failed":
+          return "Sin conexión con Firebase. Verifica tu internet e intenta nuevamente.";
+        case "auth/user-disabled":
+          return "Esta cuenta fue deshabilitada por el administrador.";
+        default:
+          return error && error.message ? error.message : "No se pudo iniciar sesión.";
+      }
     }
-    render();
+
+    function buildAdminCode() {
+      const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      const bytes = new Uint8Array(8);
+      crypto.getRandomValues(bytes);
+      const p1 = Array.from(bytes.slice(0, 4), (b) => alphabet[b % alphabet.length]).join("");
+      const p2 = Array.from(bytes.slice(4, 8), (b) => alphabet[b % alphabet.length]).join("");
+      return `RP-${p1}-${p2}`;
+    }
+
+    googleBtn.addEventListener("click", async () => {
+      setAuthError("");
+      googleBtn.disabled = true;
+      try {
+        await signInWithPopup(auth, googleProvider);
+      } catch (error) {
+        setAuthError(mapFirebaseError(error));
+      } finally {
+        googleBtn.disabled = false;
+      }
+    });
+
+    emailForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const email = document.getElementById("user").value.trim();
+      const pass = document.getElementById("pass").value;
+      if (!email || !pass) {
+        setAuthError("Completa correo y contraseña.");
+        return;
+      }
+      setAuthError("");
+      emailLoginBtn.disabled = true;
+      try {
+        await signInWithEmailAndPassword(auth, email, pass);
+      } catch (error) {
+        setAuthError(mapFirebaseError(error));
+      } finally {
+        emailLoginBtn.disabled = false;
+      }
+    });
+
+    genCodeBtn.addEventListener("click", async () => {
+      const user = auth.currentUser;
+      if (!user) {
+        setDashMessage("Debes iniciar sesión primero.", true);
+        return;
+      }
+      const placa = document.getElementById("placa").value.trim().toUpperCase();
+      const cel = document.getElementById("cel").value.trim();
+      const assignedEmail = document.getElementById("assignEmail").value.trim();
+      if (!placa || !cel) {
+        setDashMessage("Ingresa placa y celular del conductor.", true);
+        return;
+      }
+
+      const code = buildAdminCode();
+      const note = `Placa ${placa} - Cel ${cel}`.slice(0, 120);
+      genCodeBtn.disabled = true;
+      setDashMessage("Registrando código en Firebase...");
+
+      try {
+        const payload = {
+          code,
+          status: "ACTIVE",
+          createdByUid: user.uid,
+          note,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        };
+        if (assignedEmail) {
+          payload.assignedEmail = assignedEmail;
+        }
+        await setDoc(doc(db, "activation_codes", code), payload);
+        codeOut.textContent = code;
+        codeOut.classList.remove("hidden");
+        setDashMessage("Código admin activo y listo para usar en el APK.", false);
+      } catch (error) {
+        const msg = error && error.code === "permission-denied"
+          ? "Solo la cuenta administradora autorizada puede registrar códigos en Firestore."
+          : (error && error.message ? error.message : "Error generando código.");
+        setDashMessage(msg, true);
+      } finally {
+        genCodeBtn.disabled = false;
+      }
+    });
+
+    logoutBtn.addEventListener("click", async () => {
+      await signOut(auth);
+      codeOut.classList.add("hidden");
+      setDashMessage("");
+    });
+
+    onAuthStateChanged(auth, (user) => {
+      const loggedIn = !!user;
+      loginView.classList.toggle("hidden", loggedIn);
+      dashView.classList.toggle("hidden", !loggedIn);
+      if (loggedIn) {
+        userBadge.textContent = user.email || user.displayName || "Usuario autenticado";
+        setAuthError("");
+      }
+    });
   </script>
 </body>
 </html>
