@@ -86,6 +86,18 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Suppress("DiscouragedApi")
+private fun resolveWebClientId(context: Context): String {
+  val resId =
+    context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+  if (resId == 0) return ""
+  return try {
+    context.getString(resId)
+  } catch (_: Exception) {
+    ""
+  }
+}
+
 fun attemptAutoSignIn(
   context: Context,
   credentialManager: CredentialManager,
@@ -97,13 +109,11 @@ fun attemptAutoSignIn(
     onAuthSuccess()
     return
   }
-  val clientId =
-    try {
-      context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-      onUnauthenticated()
-      return
-    }
+  val clientId = resolveWebClientId(context)
+  if (clientId.isBlank()) {
+    onUnauthenticated()
+    return
+  }
   val googleIdOption =
     GetGoogleIdOption.Builder()
       .setFilterByAuthorizedAccounts(true)
@@ -135,13 +145,11 @@ fun onGoogleSignInClicked(
   scope: CoroutineScope,
   onAuthCancelled: () -> Unit = {},
 ) {
-  val clientId =
-    try {
-      context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-      onAuthError("Falta configuración default_web_client_id para acceso con Google")
-      return
-    }
+  val clientId = resolveWebClientId(context)
+  if (clientId.isBlank()) {
+    onAuthError("Configura google-services.json o usa el portal web para acceso con Google")
+    return
+  }
   val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
   val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
   scope.launch {
