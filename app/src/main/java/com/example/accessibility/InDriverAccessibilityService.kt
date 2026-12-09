@@ -30,6 +30,7 @@ import com.example.R
 import com.example.domain.OfferDecision
 import com.example.domain.RideOfferInput
 import com.example.voice.VoiceAnnouncer
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
@@ -56,15 +57,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 class InDriverAccessibilityService : AccessibilityService() {
 
   private sealed interface PendingActionVerification {
+    val offerKey: String
+    val openedDetailFromList: Boolean
     val createdAtMs: Long
 
     data class Accept(
       val decision: OfferDecision.AcceptFast,
+      override val offerKey: String,
+      override val openedDetailFromList: Boolean,
       override val createdAtMs: Long,
     ) : PendingActionVerification
 
     data class CounterOffer(
       val decision: OfferDecision.SendCounterOffer,
+      override val offerKey: String,
+      override val openedDetailFromList: Boolean,
       override val createdAtMs: Long,
     ) : PendingActionVerification
   }
@@ -80,6 +87,7 @@ class InDriverAccessibilityService : AccessibilityService() {
   private var uiJob: Job? = null
   private var actionJob: Job? = null
 
+  private val skippedOfferUntilMs = ConcurrentHashMap<String, Long>()
   @Volatile private var isExecutingAction = false
   @Volatile private var pendingVerification: PendingActionVerification? = null
 
@@ -170,37 +178,52 @@ class InDriverAccessibilityService : AccessibilityService() {
       val cardTexts = mutableListOf<String>()
       collectVisibleTexts(cardNode, cardTexts)
       val parsedCard = parseOfferFromTexts(cardTexts) ?: continue
+      val offerKey = buildOfferKey(parsedCard)
+      if (isOfferTemporarilySkipped(offerKey)) continue
       val decision =
         ScannerRuntimeBus.evaluateAndRecord(parsedCard, fromAccessibility = true) ?: continue
-      if (decision is OfferDecision.AcceptFast || decision is OfferDecision.SendCounterOffer) {
-        val cardBounds = Rect().also { cardNode.getBoundsInScreen(it) }
-        val alreadyOnDetail = hasDetailActionControls(root)
-        launchDecisionSequence(
-          decision = decision,
-          alreadyOnDetail = alreadyOnDetail,
-          cardToOpen = if (alreadyOnDetail) null else cardNode,
-          cardFallbackBounds = cardBounds,
-        )
-        return
+      when (decision) {
+        is OfferDecision.AcceptFast,
+        is OfferDecision.SendCounterOffer -> {
+          val cardBounds = Rect().also { cardNode.getBoundsInScreen(it) }
+          val alreadyOnDetail = hasDetailActionControls(root)
+          launchDecisionSequence(
+            decision = decision,
+            offerKey = offerKey,
+            alreadyOnDetail = alreadyOnDetail,
+            cardToOpen = if (alreadyOnDetail) null else cardNode,
+            cardFallbackBounds = cardBounds,
+          )
+          return
+        }
+        is OfferDecision.Reject -> markOfferSkipped(offerKey, REJECTED_OFFER_COOLDOWN_MS)
       }
     }
 
     // Fallback: pantalla de oferta abierta directamente
     val parsedOffer = parseOfferFromTexts(allTexts) ?: return
+    val offerKey = buildOfferKey(parsedOffer)
+    if (isOfferTemporarilySkipped(offerKey)) return
     val decision = ScannerRuntimeBus.evaluateAndRecord(parsedOffer, fromAccessibility = true) ?: return
-    if (decision is OfferDecision.AcceptFast || decision is OfferDecision.SendCounterOffer) {
-      val alreadyOnDetail = hasDetailActionControls(root)
-      launchDecisionSequence(
-        decision = decision,
-        alreadyOnDetail = alreadyOnDetail,
-        cardToOpen = null,
-        cardFallbackBounds = Rect(),
-      )
+    when (decision) {
+      is OfferDecision.AcceptFast,
+      is OfferDecision.SendCounterOffer -> {
+        val alreadyOnDetail = hasDetailActionControls(root)
+        launchDecisionSequence(
+          decision = decision,
+          offerKey = offerKey,
+          alreadyOnDetail = alreadyOnDetail,
+          cardToOpen = null,
+          cardFallbackBounds = Rect(),
+        )
+      }
+      is OfferDecision.Reject -> markOfferSkipped(offerKey, REJECTED_OFFER_COOLDOWN_MS)
     }
   }
 
   private fun launchDecisionSequence(
     decision: OfferDecision,
+    offerKey: String,
     alreadyOnDetail: Boolean,
     cardToOpen: AccessibilityNodeInfo?,
     cardFallbackBounds: Rect,
@@ -209,6 +232,7 @@ class InDriverAccessibilityService : AccessibilityService() {
     isExecutingAction = true
     actionJob =
       serviceScope.launch {
+        var openedDetailFromList = false
         try {
           if (!alreadyOnDetail) {
             val opened =
@@ -222,6 +246,7 @@ class InDriverAccessibilityService : AccessibilityService() {
                 else -> false
               }
             if (opened) {
+              openedDetailFromList = true
               delay(DETAIL_LOAD_DELAY_MS)
             }
           }
@@ -230,8 +255,10 @@ class InDriverAccessibilityService : AccessibilityService() {
           if (checkAndHandleNotAvailable(currentRoot)) return@launch
 
           when (decision) {
-            is OfferDecision.AcceptFast -> executeAcceptFlow(currentRoot, decision)
-            is OfferDecision.SendCounterOffer -> executeCounterOfferFlow(currentRoot, decision)
+            is OfferDecision.AcceptFast ->
+              executeAcceptFlow(currentRoot, decision, offerKey, openedDetailFromList)
+            is OfferDecision.SendCounterOffer ->
+              executeCounterOfferFlow(currentRoot, decision, offerKey, openedDetailFromList)
             is OfferDecision.Reject -> Unit
           }
         } finally {
@@ -244,6 +271,8 @@ class InDriverAccessibilityService : AccessibilityService() {
   private suspend fun executeAcceptFlow(
     detailRoot: AccessibilityNodeInfo,
     decision: OfferDecision.AcceptFast,
+    offerKey: String,
+    openedDetailFromList: Boolean,
   ) {
     var workingRoot = detailRoot
     var acceptNode =
@@ -258,7 +287,7 @@ class InDriverAccessibilityService : AccessibilityService() {
     if (acceptNode == null || !clickOrTapNode(acceptNode)) {
       val latestRoot = rootInActiveWindow ?: workingRoot
       if (!checkAndHandleNotAvailable(latestRoot)) {
-        dismissOrRejectOffer(latestRoot)
+        dismissOrRejectOffer(latestRoot, offerKey, openedDetailFromList)
       }
       return
     }
@@ -266,14 +295,18 @@ class InDriverAccessibilityService : AccessibilityService() {
     pendingVerification =
       PendingActionVerification.Accept(
         decision = decision,
+        offerKey = offerKey,
+        openedDetailFromList = openedDetailFromList,
         createdAtMs = System.currentTimeMillis(),
       )
-    scheduleVerificationSafetyCheck()
+    scheduleVerificationSafetyCheck(pendingVerification!!)
   }
 
   private suspend fun executeCounterOfferFlow(
     initialRoot: AccessibilityNodeInfo,
     decision: OfferDecision.SendCounterOffer,
+    offerKey: String,
+    openedDetailFromList: Boolean,
   ) {
     var workingRoot = initialRoot
     var editField = findEditableEditText(workingRoot)
@@ -284,7 +317,7 @@ class InDriverAccessibilityService : AccessibilityService() {
       if (editTrigger == null || !clickOrTapNode(editTrigger)) {
         val latestRoot = rootInActiveWindow ?: workingRoot
         if (!checkAndHandleNotAvailable(latestRoot)) {
-          dismissOrRejectOffer(latestRoot)
+          dismissOrRejectOffer(latestRoot, offerKey, openedDetailFromList)
         }
         return
       }
@@ -296,7 +329,7 @@ class InDriverAccessibilityService : AccessibilityService() {
 
     // Si no abrió el campo de monto, descartar de inmediato sin bucle ni bloqueo
     if (editField == null) {
-      dismissOrRejectOffer(workingRoot)
+      dismissOrRejectOffer(workingRoot, offerKey, openedDetailFromList)
       return
     }
 
@@ -315,7 +348,7 @@ class InDriverAccessibilityService : AccessibilityService() {
     val verifyRoot = rootInActiveWindow ?: workingRoot
     if (checkAndHandleNotAvailable(verifyRoot)) return
     if (!injected || !verifyCounterAmountVisible(verifyRoot, targetFareText)) {
-      dismissOrRejectOffer(verifyRoot)
+      dismissOrRejectOffer(verifyRoot, offerKey, openedDetailFromList)
       return
     }
 
@@ -330,7 +363,7 @@ class InDriverAccessibilityService : AccessibilityService() {
     if (submitNode == null || !clickOrTapNode(submitNode)) {
       val latestRoot = rootInActiveWindow ?: verifyRoot
       if (!checkAndHandleNotAvailable(latestRoot)) {
-        dismissOrRejectOffer(latestRoot)
+        dismissOrRejectOffer(latestRoot, offerKey, openedDetailFromList)
       }
       return
     }
@@ -338,9 +371,11 @@ class InDriverAccessibilityService : AccessibilityService() {
     pendingVerification =
       PendingActionVerification.CounterOffer(
         decision = decision,
+        offerKey = offerKey,
+        openedDetailFromList = openedDetailFromList,
         createdAtMs = System.currentTimeMillis(),
       )
-    scheduleVerificationSafetyCheck()
+    scheduleVerificationSafetyCheck(pendingVerification!!)
   }
 
   private fun verifyCounterAmountVisible(root: AccessibilityNodeInfo, expectedDigits: String): Boolean {
@@ -361,42 +396,86 @@ class InDriverAccessibilityService : AccessibilityService() {
     return false
   }
 
-  private suspend fun dismissOrRejectOffer(root: AccessibilityNodeInfo) {
+  private fun buildOfferKey(offer: RideOfferInput): String =
+    "${offer.pickupAddress.trim().lowercase()}|${offer.destinationAddress.trim().lowercase()}|${offer.pickupRaw}|${offer.tripRaw}|${offer.fare}"
+
+  private fun isOfferTemporarilySkipped(offerKey: String): Boolean {
+    val now = System.currentTimeMillis()
+    val until = skippedOfferUntilMs[offerKey] ?: return false
+    if (now >= until) {
+      skippedOfferUntilMs.remove(offerKey)
+      return false
+    }
+    return true
+  }
+
+  private fun markOfferSkipped(offerKey: String, cooldownMs: Long) {
+    val now = System.currentTimeMillis()
+    skippedOfferUntilMs[offerKey] = now + cooldownMs
+    if (skippedOfferUntilMs.size > 64) {
+      skippedOfferUntilMs.entries.removeIf { it.value <= now }
+    }
+  }
+
+  private fun isMainRequestListScreen(root: AccessibilityNodeInfo): Boolean {
+    if (findCandidateCardNodes(root).isNotEmpty()) return true
+    val texts = mutableListOf<String>()
+    collectVisibleTexts(root, texts)
+    val joined = texts.joinToString(" | ").lowercase()
+    return joined.contains("pulse nuevamente") || joined.contains("presiona de nuevo")
+  }
+
+  private suspend fun dismissOrRejectOffer(
+    root: AccessibilityNodeInfo,
+    offerKey: String,
+    allowNavigateBackFromDetail: Boolean,
+  ) {
+    markOfferSkipped(offerKey, DISMISSED_OFFER_COOLDOWN_MS)
     pendingVerification = null
     if (checkAndHandleNotAvailable(root)) return
-    val rejectNode =
-      findActionNodeByKeywords(root, EXCLUDED_ACTION_KEYWORDS, emptyList())
+
+    val onMainList = isMainRequestListScreen(root)
+    val keywords = if (onMainList) LIST_CARD_SKIP_KEYWORDS else DETAIL_DISMISS_KEYWORDS
+    val rejectNode = findActionNodeByKeywords(root, keywords, emptyList())
     val dismissed = if (rejectNode != null) clickOrTapNode(rejectNode) else false
-    if (!dismissed) {
+
+    // Nunca enviar GLOBAL_ACTION_BACK en la pantalla principal de solicitudes (evita aviso de salida)
+    if (!dismissed && allowNavigateBackFromDetail && !onMainList) {
       performGlobalAction(GLOBAL_ACTION_BACK)
     }
   }
 
-  private fun scheduleVerificationSafetyCheck() {
+  private fun scheduleVerificationSafetyCheck(expectedPending: PendingActionVerification) {
     serviceScope.launch {
       try {
         delay(380L)
-        val pending = pendingVerification ?: return@launch
+        if (pendingVerification !== expectedPending) return@launch
         val root = rootInActiveWindow ?: return@launch
         if (checkAndHandleNotAvailable(root)) return@launch
         val allTexts = mutableListOf<String>()
         collectVisibleTexts(root, allTexts)
-        if (verifyPendingActionOnScreen(root, allTexts.joinToString(" | ").lowercase(), pending)) {
+        if (verifyPendingActionOnScreen(root, allTexts.joinToString(" | ").lowercase(), expectedPending)) {
           return@launch
         }
 
         // Segunda comprobación breve; si sigue sin confirmarse, rechazar/descartar sin bloquear la cesta
         delay(800L)
-        val stillPending = pendingVerification ?: return@launch
+        if (pendingVerification !== expectedPending) return@launch
         val latestRoot = rootInActiveWindow ?: return@launch
         if (checkAndHandleNotAvailable(latestRoot)) return@launch
         val latestTexts = mutableListOf<String>()
         collectVisibleTexts(latestRoot, latestTexts)
-        if (!verifyPendingActionOnScreen(latestRoot, latestTexts.joinToString(" | ").lowercase(), stillPending)) {
-          dismissOrRejectOffer(latestRoot)
+        if (!verifyPendingActionOnScreen(latestRoot, latestTexts.joinToString(" | ").lowercase(), expectedPending)) {
+          dismissOrRejectOffer(
+            latestRoot,
+            expectedPending.offerKey,
+            expectedPending.openedDetailFromList,
+          )
         }
       } finally {
-        // Garantiza liberar estado si falló antes de confirmar o descartar
+        if (pendingVerification === expectedPending) {
+          pendingVerification = null
+        }
         if (actionJob == null) {
           isExecutingAction = false
         }
@@ -1028,6 +1107,8 @@ class InDriverAccessibilityService : AccessibilityService() {
     private const val DETAIL_LOAD_DELAY_MS = 500L
     private const val COUNTER_INPUT_DELAY_MS = 500L
     private const val VERIFICATION_TIMEOUT_MS = 5500L
+    private const val REJECTED_OFFER_COOLDOWN_MS = 10_000L
+    private const val DISMISSED_OFFER_COOLDOWN_MS = 15_000L
 
     private val ACCEPT_BUTTON_KEYWORDS = listOf("aceptar", "tomar", "confirmar viaje", "confirmar")
     private val EDIT_PRICE_KEYWORDS =
@@ -1050,6 +1131,10 @@ class InDriverAccessibilityService : AccessibilityService() {
       listOf("enviar oferta", "enviar contraoferta", "ofrecer", "confirmar", "enviar", "proponer")
     private val EXCLUDED_ACTION_KEYWORDS =
       listOf("cancelar", "rechazar", "omitir", "cerrar", "volver", "atrás", "atras")
+    private val LIST_CARD_SKIP_KEYWORDS =
+      listOf("rechazar", "omitir", "descartar", "saltar", "ignorar")
+    private val DETAIL_DISMISS_KEYWORDS =
+      listOf("rechazar", "omitir", "descartar", "cerrar", "cancelar", "volver")
     private val ACCEPTED_STATE_KEYWORDS =
       listOf(
         "en camino",
