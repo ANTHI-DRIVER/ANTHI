@@ -121,7 +121,7 @@
         <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
         <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
       </svg>
-      <span>Continuar con Google</span>
+      <span id="googleBtnLabel">Continuar con Google</span>
     </button>
 
     <div class="divider">o con correo y contraseña</div>
@@ -140,7 +140,7 @@
     <div id="userBadge" class="user-pill">Sesión activa</div>
     <p>Descarga el APK oficial y genera el código de administrador para vincular dispositivo, placa y celular.</p>
 
-    <a id="apkLink" href="./releases/latest/download/ouro-indriver.apk" download="ouro-indriver.apk" style="text-decoration:none;">
+    <a id="apkLink" href="https://github.com/anthi-driver/ANTHI/releases/latest/download/ouro-indriver.apk" download="ouro-indriver.apk" style="text-decoration:none;">
       <button type="button">⬇ Descargar APK Ouro</button>
     </a>
 
@@ -163,6 +163,10 @@
       getAuth,
       GoogleAuthProvider,
       signInWithPopup,
+      signInWithRedirect,
+      getRedirectResult,
+      setPersistence,
+      browserLocalPersistence,
       signInWithEmailAndPassword,
       onAuthStateChanged,
       signOut
@@ -184,6 +188,7 @@
     };
 
     const FIRESTORE_DB_ID = "ai-studio-android-rutapilo-610bbe2d-38fc-45fa-a5be-ebbaf68f50c2";
+    const FALLBACK_APK_URL = "https://github.com/anthi-driver/ANTHI/releases/latest/download/ouro-indriver.apk";
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
@@ -198,14 +203,32 @@
     const errEl = document.getElementById("err");
     const dashStatus = document.getElementById("dashStatus");
     const googleBtn = document.getElementById("googleBtn");
+    const googleBtnLabel = document.getElementById("googleBtnLabel");
     const emailForm = document.getElementById("emailForm");
     const emailLoginBtn = document.getElementById("emailLoginBtn");
     const genCodeBtn = document.getElementById("genCodeBtn");
     const codeOut = document.getElementById("codeOut");
     const logoutBtn = document.getElementById("logoutBtn");
+    const apkLink = document.getElementById("apkLink");
+
+    function resolveApkUrl() {
+      const { hostname, pathname } = window.location;
+      if (hostname.endsWith(".github.io")) {
+        const owner = hostname.split(".")[0];
+        const repo = pathname.split("/").filter(Boolean)[0] || "ANTHI";
+        return `https://github.com/${owner}/${repo}/releases/latest/download/ouro-indriver.apk`;
+      }
+      return FALLBACK_APK_URL;
+    }
+    apkLink.href = resolveApkUrl();
 
     function setAuthError(msg) {
       errEl.textContent = msg || "";
+    }
+
+    function setGoogleLoading(loading, label = "Continuar con Google") {
+      googleBtn.disabled = loading;
+      googleBtnLabel.textContent = label;
     }
 
     function setDashMessage(msg, isError = false) {
@@ -213,18 +236,28 @@
       dashStatus.className = "status-msg " + (isError ? "status-err" : "status-ok");
     }
 
+    function shouldFallbackToRedirect(error) {
+      const code = error && error.code ? error.code : "";
+      return [
+        "auth/popup-blocked",
+        "auth/operation-not-supported-in-this-environment",
+        "auth/web-storage-unsupported",
+        "auth/internal-error"
+      ].includes(code);
+    }
+
     function mapFirebaseError(error) {
       const code = error && error.code ? error.code : "";
       const host = window.location.hostname || "este dominio";
       switch (code) {
         case "auth/popup-closed-by-user":
-          return "Cerraste la ventana de Google antes de completar el inicio de sesión.";
+          return "Cerraste la ventana de Google antes de completar el acceso.";
         case "auth/cancelled-popup-request":
-          return "Se canceló la solicitud anterior de ventana emergente. Intenta de nuevo.";
+          return "Se canceló la solicitud anterior. Intenta nuevamente.";
         case "auth/popup-blocked":
-          return "Tu navegador bloqueó la ventana emergente de Google. Habilita los popups para este sitio.";
+          return "Ventana emergente bloqueada. Redirigiendo a Google...";
         case "auth/unauthorized-domain":
-          return `El dominio "${host}" aún no está autorizado en Firebase Authentication (Dominios autorizados).`;
+          return `Autoriza el dominio "${host}" en Firebase Authentication > Settings > Authorized domains.`;
         case "auth/invalid-credential":
         case "auth/wrong-password":
         case "auth/user-not-found":
@@ -232,9 +265,9 @@
         case "auth/invalid-email":
           return "Ingresa un correo electrónico válido.";
         case "auth/operation-not-allowed":
-          return "El proveedor de acceso seleccionado no está habilitado en Firebase Authentication.";
+          return "Habilita el proveedor de acceso en Firebase Authentication > Sign-in method.";
         case "auth/network-request-failed":
-          return "Sin conexión con Firebase. Verifica tu internet e intenta nuevamente.";
+          return "Error de red con Firebase. Verifica tu conexión e intenta de nuevo.";
         case "auth/user-disabled":
           return "Esta cuenta fue deshabilitada por el administrador.";
         default:
@@ -251,16 +284,46 @@
       return `RP-${p1}-${p2}`;
     }
 
+    async function initAuth() {
+      setGoogleLoading(true, "Verificando sesión...");
+      try {
+        await setPersistence(auth, browserLocalPersistence).catch(() => {});
+        const redirectResult = await getRedirectResult(auth);
+        if (redirectResult && redirectResult.user) {
+          setAuthError("");
+        }
+      } catch (error) {
+        const code = error && error.code ? error.code : "";
+        if (code && code !== "auth/no-auth-event") {
+          setAuthError(mapFirebaseError(error));
+        }
+      } finally {
+        if (!auth.currentUser) {
+          setGoogleLoading(false, "Continuar con Google");
+        }
+      }
+    }
+
     googleBtn.addEventListener("click", async () => {
       setAuthError("");
-      googleBtn.disabled = true;
+      setGoogleLoading(true, "Conectando con Google...");
       try {
+        await setPersistence(auth, browserLocalPersistence).catch(() => {});
         await signInWithPopup(auth, googleProvider);
       } catch (error) {
-        setAuthError(mapFirebaseError(error));
-      } finally {
-        googleBtn.disabled = false;
+        if (shouldFallbackToRedirect(error)) {
+          setGoogleLoading(true, "Redirigiendo a Google...");
+          try {
+            await signInWithRedirect(auth, googleProvider);
+            return;
+          } catch (redirectError) {
+            setAuthError(mapFirebaseError(redirectError));
+          }
+        } else {
+          setAuthError(mapFirebaseError(error));
+        }
       }
+      setGoogleLoading(false, "Continuar con Google");
     });
 
     emailForm.addEventListener("submit", async (event) => {
@@ -274,6 +337,7 @@
       setAuthError("");
       emailLoginBtn.disabled = true;
       try {
+        await setPersistence(auth, browserLocalPersistence).catch(() => {});
         await signInWithEmailAndPassword(auth, email, pass);
       } catch (error) {
         setAuthError(mapFirebaseError(error));
@@ -331,6 +395,7 @@
       await signOut(auth);
       codeOut.classList.add("hidden");
       setDashMessage("");
+      setGoogleLoading(false, "Continuar con Google");
     });
 
     onAuthStateChanged(auth, (user) => {
@@ -340,8 +405,11 @@
       if (loggedIn) {
         userBadge.textContent = user.email || user.displayName || "Usuario autenticado";
         setAuthError("");
+        setGoogleLoading(false, "Continuar con Google");
       }
     });
+
+    initAuth();
   </script>
 </body>
 </html>
